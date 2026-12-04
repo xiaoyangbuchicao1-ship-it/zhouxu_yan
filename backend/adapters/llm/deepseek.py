@@ -1,0 +1,332 @@
+import hashlib
+import json
+import logging
+import os
+import re
+from collections.abc import Awaitable, Callable
+from copy import deepcopy
+from datetime import datetime, timezone
+from time import perf_counter
+
+import httpx
+from pydantic import SecretStr, ValidationError
+
+from backend.config.settings import Settings
+from backend.contracts.events.runtime import RunEvent
+from backend.contracts.modules.loop import (
+    ActionRequest,
+    DecisionProposal,
+    PerceivedContext,
+    ReasoningInput,
+    ToolSpec,
+)
+from backend.contracts.modules.perception import ContextAssembly
+from backend.contracts.ports import EventSink
+from backend.contracts.schemas.core import ModuleRequest, PortError
+from backend.adapters.llm.budget import BudgetTransport, ModelBudget
+from backend.adapters.llm.compaction import COMPACT_PROMPT
+from backend.adapters.llm.decision import DeliveryText
+from backend.adapters.llm.public_text import PublicText
+from backend.adapters.llm.reading import reading_view, reference_view
+from backend.adapters.llm.endpoint_policy import (
+    EndpointPolicyError,
+    local_model_hosts_enabled,
+    validate_model_endpoint,
+)
+
+
+_QUOTA_BALANCE_TOKENS = (
+    "insufficient_quota",
+    "insufficient_balance",
+    "insufficient balance",
+    "insufficient credit",
+    "insufficient credits",
+    "insufficient_user_quota",
+    "quota_exceeded",
+    "quota exceeded",
+    "billing_hard_limit",
+    "credit balance is too low",
+    "out of credit",
+    "out of quota",
+    "余额不足",
+    "额度不足",
+    "额度已用完",
+    "欠费",
+    "请充值",
+)
+
+
+def is_quota_or_balance_error(status_code: int, body_text: str = "") -> bool:
+    """Detect upstream provider balance/quota exhaustion without misclassifying rate limits."""
+
+    if status_code == 402:
+        return True
+    if status_code not in {400, 401, 403, 429} or not body_text:
+        return False
+    parts = [body_text]
+    try:
+        parsed = json.loads(body_text)
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict):
+            for key in ("code", "type", "message"):
+                if isinstance(err.get(key), str):
+                    parts.append(err[key])
+        if isinstance(parsed.get("message"), str):
+            parts.append(parsed["message"])
+    haystack = " ".join(parts).lower()
+    return any(token in haystack for token in _QUOTA_BALANCE_TOKENS)
+
+
+def _sync_error_body(response: httpx.Response) -> str:
+    raw = getattr(response, "text", None)
+    if isinstance(raw, str):
+        return raw[:2000]
+    content = getattr(response, "content", b"")
+    if isinstance(content, (bytes, bytearray)):
+        return bytes(content[:2000]).decode("utf-8", errors="ignore")
+    return ""
+
+
+async def _async_error_body(response: httpx.Response) -> str:
+    aread = getattr(response, "aread", None)
+    if callable(aread):
+        raw = await aread()
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw[:2000]).decode("utf-8", errors="ignore")
+    return _sync_error_body(response)
+
+
+# Relays sometimes echo the submitted key in auth errors; never log or persist it.
+_SECRET_LIKE = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{12,}|\b(?:sk|ak|key|api)[-_][A-Za-z0-9_\-]{8,}")
+
+
+def _upstream_message(body_text: str) -> str:
+    """Best-effort human text from an upstream error body, truncated for logs."""
+    text = body_text or ""
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict) and isinstance(err.get("message"), str):
+            text = err["message"]
+        elif isinstance(err, str):
+            text = err
+        elif isinstance(parsed.get("message"), str):
+            text = parsed["message"]
+    text = _SECRET_LIKE.sub("[redacted]", " ".join(text.split()))
+    return text[:300]
+
+
+def upstream_status_error(settings: Settings, status_code: int, body_text: str) -> PortError:
+    """Map a non-2xx upstream reply to the shared error and keep the original text."""
+    detail = {"http_status": status_code, "upstream_message": _upstream_message(body_text)}
+    logging.getLogger(__name__).warning(
+        "model_upstream_error model=%s protocol=%s status=%s message=%s",
+        settings.model.name, settings.model.protocol, status_code, detail["upstream_message"],
+    )
+    if is_quota_or_balance_error(status_code, body_text):
+        return PortError(settings.error("model_quota_exhausted"), detail)
+    if status_code == 429 or status_code >= 500:
+        return PortError(settings.error("model_unavailable", retryable=True), detail)
+    return PortError(settings.error("model_rejected"), detail)
+
+
+class DeepSeekModel:
+    def _explicit(self, purpose):
+        return self.settings.model.decision_protocol == "explicit" and purpose != "compaction"
+
+    def __init__(
+        self,
+        settings: Settings,
+        key: SecretStr,
+        events: EventSink,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ):
+        self.settings, self.events = settings, events
+        self._continuations: dict[str, dict] = {}
+        self.budget = ModelBudget(settings)
+        try:
+            validate_model_endpoint(
+                settings.model.endpoint,
+                allowed_hosts=set(settings.model.allowed_hosts),
+                allow_local=local_model_hosts_enabled(),
+            )
+        except EndpointPolicyError:
+            raise PortError(settings.error("invalid_endpoint")) from None
+        self.client = httpx.AsyncClient(
+            headers={"Authorization": "Bearer " + key.get_secret_value()},
+            timeout=settings.model.timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+            transport=BudgetTransport(self.budget, transport),
+        )
+
+    def context_budget(self):
+        return self.budget.plan()
+
+    def supports_images(self):
+        return self.budget.capability.image_transport != "none"
+
+    def allocate_tool_context(self, used_tokens, call_count, image_count=0):
+        return self.budget.allocate_tool_context(used_tokens, call_count, image_count)
+
+    def estimate_context(self, items, tools, *, run_id):
+        request = ModuleRequest(
+            run_id=run_id,
+            call_id="context-estimate",
+            input=ReasoningInput(
+                perceived=PerceivedContext(
+                    run_id=run_id, items=items, assembly=ContextAssembly()
+                ),
+                tools=tools,
+            ),
+        )
+        packet = self._payload(request)
+        packet["stream"] = True  # include the largest active Chat wrapper
+        packet["stream_options"] = {"include_usage": True}
+        return self.budget.estimate(packet)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        self._continuations.clear()
+        await self.client.aclose()
+
+    def export_run_state(self, run_id):
+        """Opaque protocol state for private checkpoints, never ordinary memory."""
+        state = getattr(self, "_continuations", {}).get(run_id)
+        return {"provider": self.settings.model.provider, "model": self.settings.model.name, "state": deepcopy(state)} if state else {}
+
+    def restore_run_state(self, run_id, value):
+        if not value:
+            return
+        if value.get("provider") != self.settings.model.provider or value.get("model") != self.settings.model.name:
+            raise PortError(self.settings.error("context_configuration"))
+        state = value.get("state") or {}
+        if not all(isinstance(state.get(k), dict) and all(isinstance(a, str) and isinstance(b, str) for a,b in state[k].items()) for k in ("frames", "tools", "decisions")):
+            raise PortError(self.settings.error("invalid_context"))
+        if not hasattr(self, "_continuations"):
+            self._continuations = {}
+        self._continuations[run_id] = deepcopy(state)
+
+    def close_run(self, run_id):
+        getattr(self, "_continuations", {}).pop(run_id, None)
+
+    @staticmethod
+    def _decision_key(kind, text, missing_inputs):
+        return hashlib.sha256(json.dumps([kind, text or "", missing_inputs or []], ensure_ascii=False).encode()).hexdigest()
+
+    def _decode_message(self, request, message, finish_reason):
+        state = None
+        reasoning = message.get("reasoning_content")
+        if self.settings.model.thinking_enabled and request.input.purpose not in {"compaction", "review"} and reasoning:
+            state = self._continuations.setdefault(request.run_id, {"frames": {}, "tools": {}, "decisions": {}})
+            # A provider may reuse an ID; keep earlier protocol frames intact.
+            for call in message.get("tool_calls") or []:
+                if call["id"] in state["tools"]:
+                    call["id"] += "--" + request.call_id
+        decision = self._decision_from_message(message, finish_reason, purpose=request.input.purpose)
+        if decision.answer:
+            decision.answer = PublicText(request.input.perceived.items).render(decision.answer)
+        if state is not None:
+            frame = hashlib.sha256(reasoning.encode()).hexdigest()
+            state["frames"][frame] = reasoning
+            if decision.kind == "action":
+                state["tools"].update({call.action_id: frame for call in decision.action_requests})
+            else:
+                state["decisions"][self._decision_key(decision.kind, decision.answer, decision.missing_inputs)] = frame
+        return decision
+
+    def trace_messages(self, request):
+        """Public decision evidence with opaque provider continuation removed."""
+        return [{k:v for k,v in message.items() if k != "reasoning_content"} for message in self._messages(request)]
+
+    def _tools(self, value: ReasoningInput):
+        from backend.adapters.llm.deepseek_codec import build_tools
+        return build_tools(self, value)
+
+    def _control_tools(self, purpose: str) -> list[ToolSpec]:
+        from backend.adapters.llm.deepseek_codec import build_control_tools
+        return build_control_tools(self, purpose)
+
+    def _messages(self, request: ModuleRequest[ReasoningInput]) -> list[dict]:
+        from backend.adapters.llm.deepseek_codec import build_messages
+        return build_messages(self, request)
+
+    def _payload(self, request: ModuleRequest[ReasoningInput]) -> dict:
+        from backend.adapters.llm.deepseek_codec import build_payload
+        return build_payload(self, request)
+
+    def _decision_from_message(self, message: dict, finish_reason: str | None, *, purpose="main"):
+        from backend.adapters.llm.deepseek_codec import decode_message_decision
+        return decode_message_decision(self, message, finish_reason, purpose=purpose)
+
+    async def decide(self, request: ModuleRequest[ReasoningInput]) -> DecisionProposal:
+        began = perf_counter()
+        tokens = None
+        status = "failed"
+        try:
+            from backend.adapters.llm.deepseek_codec import infer_run_mode
+
+            response = await self.client.post(
+                self.settings.model.endpoint,
+                json=self._payload(request),
+                headers={
+                    "x-zhouxu-purpose": request.input.purpose,
+                    "x-zhouxu-mode": infer_run_mode(request) or "",
+                },
+            )
+            if not response.is_success:
+                raise upstream_status_error(self.settings, response.status_code, _sync_error_body(response))
+            data = response.json()
+            usage = data.get("usage")
+            if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+                tokens = usage["total_tokens"]
+            choice = data["choices"][0]
+            decision = self._decode_message(request, choice["message"], choice.get("finish_reason"))
+            status = "ok"
+            if decision.answer:
+                decision.answer = PublicText(request.input.perceived.items).render(
+                    decision.answer
+                )
+            return decision
+        except EndpointPolicyError:
+            raise PortError(self.settings.error("invalid_endpoint")) from None
+        except httpx.RequestError:
+            raise PortError(
+                self.settings.error("model_unavailable", retryable=True)
+            ) from None
+        except (ValueError, KeyError, IndexError, TypeError, ValidationError):
+            raise PortError(
+                self.settings.error("model_invalid_response", retryable=True)
+            ) from None
+        finally:
+            try:
+                self.events.emit(
+                    RunEvent(
+                        run_id=request.run_id,
+                        call_id=request.call_id,
+                        module="model",
+                        phase="model",
+                        status=status,
+                        elapsed_seconds=perf_counter() - began,
+                        total_tokens=tokens,
+                    )
+                )
+            except Exception as exc:
+                logging.getLogger(__name__).warning('events.emit failed: %s', exc)
+
+    @staticmethod
+    async def _async_error_body(response: httpx.Response) -> str:
+        return await _async_error_body(response)
+
+    async def decide_stream(self, request: ModuleRequest[ReasoningInput], on_delta: Callable[[str], Awaitable[None]]) -> DecisionProposal:
+        from backend.adapters.llm.deepseek_stream import stream_decide
+        return await stream_decide(self, request, on_delta)

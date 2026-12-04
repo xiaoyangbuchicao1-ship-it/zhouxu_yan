@@ -1,0 +1,221 @@
+.ws-progress {
+  margin: 0 0 18px;
+  color: #91a2b5;
+  font-size: 12px;
+}
+
+.ws-stage-details {
+  width: 100%;
+  min-width: 0;
+}
+
+.ws-stage-details > summary,
+.ws-stage-details-static {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 0;
+  list-style: none;
+  border-radius: 6px;
+}
+
+.ws-stage-details > summary {
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.ws-stage-details > summary::-webkit-details-marker { display: none; }
+.ws-stage-details > summary:hover { color: #d4e0ec; }
+.ws-stage-details > summary:focus-visible {
+  outline: 2px solid #8db5dc;
+  outline-offset: 4px;
+}
+
+.ws-progress-status {
+  display: grid;
+  place-items: center;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  color: #8c9eaf;
+}
+
+.ws-progress-status.is-live { color: #a2c4e6; }
+.ws-progress-status.is-done { color: #7cc3a3; }
+
+.ws-progress-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ws-progress-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #bbcbdc;
+  line-height: 1.5;
+}
+
+.ws-stage-details > summary > time,
+.ws-stage-details-static > time {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #899caf;
+}
+
+.ws-stage-details > summary > time::before,
+.ws-stage-details-static > time::before {
+  content: "·";
+  margin-right: 8px;
+  color: #61778b;
+}
+
+.ws-progress-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding-left: 8px;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.ws-progress-toggle svg { transition: transform 180ms ease; }
+.ws-stage-details[open] .ws-progress-toggle svg { transform: rotate(180deg); }
+
+.ws-progress-details {
+  padding: 5px 0 2px 22px;
+  animation: ws-progress-in 180ms ease-out;
+}
+
+.ws-progress-note {
+  margin: 7px 0 0;
+  color: #8093a6;
+  font-size: 11px;
+}
+
+.ws-pipeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 4px 0 0;
+  list-style: none;
+}
+
+.ws-pipeline-stage {
+  display: block;
+  position: relative;
+  padding: 0 0 13px 22px;
+}
+
+.ws-pipeline-stage:last-child { padding-bottom: 2px; }
+
+.ws-pipeline-stage::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 14px;
+  bottom: 0;
+  width: 1px;
+  background: rgba(137, 170, 204, 0.22);
+}
+
+.ws-pipeline-stage:last-child::before { display: none; }
+
+.ws-pipeline-marker {
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #7cc3a3;
+  box-shadow: 0 0 0 2px rgba(124, 195, 163, 0.16);
+}
+
+.ws-pipeline-stage[data-active="true"] .ws-pipeline-marker {
+  background: #9cc4ec;
+  box-shadow: 0 0 0 3px rgba(156, 196, 236, 0.24);
+}
+
+.ws-pipeline-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  line-height: 1.5;
+}
+
+.ws-pipeline-title {
+  color: #aebfcf;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ws-pipeline-stage[data-active="true"] .ws-pipeline-title { color: #e6eff8; }
+
+.ws-pipeline-time {
+  color: #8296aa;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ws-pipeline-substeps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 5px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ws-pipeline-substep {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: #8598ab;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ws-pipeline-subdot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  margin-bottom: 1px;
+  border-radius: 50%;
+  background: rgba(137, 170, 204, 0.45);
+}
+
+.ws-pipeline-substep[data-running="true"] { color: #d6e6f5; }
+.ws-pipeline-substep[data-running="true"] .ws-pipeline-subdot {
+  background: #9cc4ec;
+  box-shadow: 0 0 0 2px rgba(156, 196, 236, 0.22);
+}
+
+@keyframes ws-progress-in {
+  from { opacity: 0; transform: translateY(-2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ws-stage-details > summary,
+  .ws-progress-toggle svg,
+  .ws-progress-details { transition: none; animation: none; }
+}
+
+@media (max-width: 600px) {
+  .ws-stage-details > summary,
+  .ws-stage-details-static { gap: 6px; }
+  .ws-progress-toggle { gap: 3px; padding-left: 2px; font-size: 11px; }
+  .ws-progress-details { padding-left: 20px; }
+}

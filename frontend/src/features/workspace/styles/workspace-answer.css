@@ -1,0 +1,205 @@
+.ws-answer {
+  margin-bottom: 42px;
+  font-size: 16px;
+  overflow-anchor: none;
+}
+
+.ws-answer-byline {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 18px;
+  font-size: 14px;
+  color: #becbda;
+}
+
+.ws-answer-mark {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-style: italic;
+  color: #c3d9ee;
+  line-height: 1;
+}
+
+.ws-prose {
+  font-size: 16px;
+  line-height: 1.9;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+  color: #d5dde6;
+}
+
+.ws-prose p,
+.ws-prose li {
+  text-wrap: pretty;
+}
+
+.ws-prose > * + * {
+  margin-top: 18px;
+}
+
+.ws-prose h1 {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.6;
+  margin-top: 32px;
+}
+
+.ws-prose h2 {
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.6;
+  margin-top: 30px;
+}
+
+.ws-prose h3,
+.ws-prose h4 {
+  font-size: 16px;
+  font-weight: 600;
+  margin-top: 24px;
+}
+
+.ws-prose > :first-child {
+  margin-top: 0;
+}
+
+.ws-prose strong {
+  font-weight: 600;
+  color: #f1f4f8;
+}
+
+.ws-prose ul,
+.ws-prose ol {
+  padding-left: 24px;
+}
+
+.ws-prose ul {
+  list-style: disc;
+}
+
+.ws-prose ol {
+  list-style: decimal;
+}
+
+.ws-prose li + li {
+  margin-top: 8px;
+}
+
+.ws-prose li > p + p {
+  margin-top: 10px;
+}
+
+.ws-prose a {
+  display: inline;
+  color: #a8c9ed;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.ws-prose a > svg {
+  display: inline-block;
+  margin-left: 3px;
+}
+
+.ws-prose blockquote {
+  border-left: 1px solid #5c7691;
+  padding-left: 18px;
+  color: #b5c2d2;
+}
+
+.ws-prose code {
+  font-family: ui-monospace, monospace;
+  background: var(--zx-raised);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 14px;
+}
+
+.ws-prose pre {
+  padding: 18px;
+  border-radius: 12px;
+  background: var(--zx-surface);
+  overflow: auto;
+  max-width: 100%;
+}
+
+.ws-prose pre code {
+  background: none;
+  padding: 0;
+  font-size: 14px;
+  white-space: pre;
+}
+
+.ws-prose hr {
+  border-color: #2a3441;
+  margin: 28px 0;
+}
+
+.ws-prose img {
+  max-width: 100%;
+  height: auto;
+}
+
+.ws-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+
+.ws-prose th,
+.ws-prose td {
+  min-width: 120px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #2a3542;
+  vertical-align: top;
+  line-height: 1.7;
+}
+
+.ws-prose th {
+  background: var(--zx-raised);
+  font-weight: 500;
+}
+
+.ws-answer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid #2a3542;
+}
+
+.ws-answer-action-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.ws-answer-action-group-secondary {
+  margin-left: 0;
+}
+
+.ws-citation-link { display: inline; border: 0; border-bottom: 1px solid #688e99; padding: 0; background: transparent; color: #9ecbd4; font: inherit; line-height: inherit; text-align: inherit; cursor: pointer; }
+
+.ws-citation-link svg { display: inline; margin-left: 4px; vertical-align: -1px; }
+
+.ws-incomplete-label { display: inline-block; margin: 0 0 12px; color: var(--zx-muted); font-size: 12px; }
+
+.workspace.is-compact .ws-question,
+.workspace.is-compact .ws-answer {
+  margin-bottom: 24px;
+}
+
+.ws-answer-model {
+  margin-left: auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #8b9bac;
+  font-size: 11px;
+  font-weight: 400;
+}

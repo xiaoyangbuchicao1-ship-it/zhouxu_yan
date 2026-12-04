@@ -1,0 +1,220 @@
+.admin-provider-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.admin-provider-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 13px;
+  border: 1px solid var(--admin-line);
+  border-radius: 9px;
+  background: var(--admin-panel);
+  color: var(--admin-text-soft);
+  font-size: 13px;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.admin-provider-tab small {
+  color: var(--admin-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-provider-tab:hover {
+  border-color: var(--admin-accent-line);
+  color: var(--admin-text);
+}
+
+.admin-provider-tab.is-active {
+  border-color: var(--admin-accent);
+  background: var(--admin-accent-soft);
+  color: var(--admin-text);
+}
+
+.admin-provider-tab.is-disabled {
+  opacity: 0.62;
+}
+
+.admin-provider-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--admin-line);
+  border-radius: 10px;
+  background: var(--admin-panel);
+}
+
+.admin-provider-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-provider-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-provider-url {
+  margin: 0;
+  color: var(--admin-muted);
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+
+.admin-provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-models-table tbody tr {
+  height: 44px;
+}
+
+.admin-models-table tbody td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.admin-default-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border: 1px solid var(--admin-accent-line);
+  border-radius: 999px;
+  color: var(--admin-accent-strong);
+  background: var(--admin-accent-soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.admin-model-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.admin-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.admin-chip-btn {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--admin-line);
+  border-radius: 7px;
+  background: var(--admin-input);
+  color: var(--admin-text-soft);
+  font-size: 12px;
+}
+
+.admin-chip-btn.is-active {
+  border-color: var(--admin-accent);
+  background: var(--admin-accent-soft);
+  color: var(--admin-text);
+}
+
+.admin-secret-input,
+.admin-inline-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-secret-input input,
+.admin-inline-input input {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-secret-input button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--admin-line);
+  border-radius: 7px;
+  color: var(--admin-muted);
+}
+
+.admin-mini-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.admin-mini-presets button {
+  padding: 2px 7px;
+  border: 1px solid var(--admin-line);
+  border-radius: 5px;
+  color: var(--admin-muted);
+  font-size: 11px;
+}
+
+.admin-mini-presets button.is-active {
+  border-color: var(--admin-accent);
+  color: var(--admin-accent-strong);
+}
+
+.admin-discover-search {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--admin-line);
+  border-radius: 8px;
+  background: var(--admin-input);
+  color: var(--admin-text);
+  font-size: 13px;
+}
+
+.admin-discover-list {
+  max-height: 340px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-discover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--admin-line-soft);
+  border-radius: 8px;
+  background: var(--admin-panel-card);
+}
+
+.admin-discover-row > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-discover-row small {
+  color: var(--admin-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}

@@ -1,0 +1,334 @@
+:where(.workspace, .ws-dialog, .ws-menu) {
+  --ws-bg: var(--zx-bg);
+  --ws-side: var(--zx-side);
+  --ws-surface: var(--zx-surface);
+  --ws-raised: var(--zx-raised);
+  --ws-text: var(--zx-text);
+  --ws-muted: var(--zx-muted);
+  --ws-accent: var(--zx-accent);
+  --ws-line: var(--zx-line);
+  --ws-ease: var(--zx-ease);
+  font-family: var(--font-body);
+  font-size: 14px;
+  font-synthesis: none;
+  color: var(--ws-text);
+  color-scheme: dark;
+}
+
+.workspace *,
+.ws-dialog *,
+.ws-menu * {
+  box-sizing: border-box;
+}
+
+.workspace button,
+.ws-dialog button,
+.ws-menu-item {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.workspace button,
+.workspace a,
+.ws-dialog button {
+  transition:
+    background-color 160ms var(--ws-ease),
+    color 160ms var(--ws-ease),
+    transform 140ms var(--ws-ease),
+    border-color 160ms var(--ws-ease);
+}
+
+.workspace button:active:not(:disabled),
+.workspace a:active,
+.ws-dialog button:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+:where(.workspace, .ws-dialog, .ws-menu)
+  :where(button, a, input, textarea, select, [tabindex]:not(#workspace-main)):focus-visible {
+  outline: 2px solid var(--ws-accent);
+  outline-offset: 3px;
+}
+
+:where(.workspace, .ws-dialog) button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ws-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid #6a7b8e;
+  border-radius: 4px;
+  flex: none;
+  margin-top: 3px;
+}
+
+.ws-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: #0009;
+  animation: ws-overlay-in 180ms ease-out;
+}
+
+.ws-overlay[data-state="closed"] {
+  animation: ws-overlay-out 140ms ease-out;
+}
+
+.ws-dialog {
+  position: fixed;
+  z-index: 101;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(460px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  padding: 28px;
+  border-radius: 16px;
+  background: var(--zx-surface);
+  box-shadow: 0 24px 72px #0007;
+  animation: ws-dialog-in 220ms cubic-bezier(0.23, 1, 0.32, 1);
+  line-height: 1.7;
+}
+
+.ws-dialog[data-state="closed"] {
+  animation: ws-dialog-out 140ms ease-out;
+}
+
+.ws-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.ws-dialog-heading h2 {
+  font-size: 20px;
+  line-height: 1.6;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.ws-dialog-description {
+  color: #aab8c9;
+  font-size: 14px;
+  margin-bottom: 24px;
+  line-height: 1.8;
+}
+
+.ws-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 28px;
+}
+
+.ws-field-label {
+  display: block;
+  font-size: 14px;
+  color: #b9c7d8;
+  margin-bottom: 10px;
+}
+
+.ws-field {
+  width: 100%;
+  border: 1px solid #53657a;
+  background: var(--zx-surface);
+  border-radius: 8px;
+  padding: 11px 12px;
+  font-size: 16px;
+  color: #e3edf8;
+}
+
+.ws-field::placeholder {
+  color: var(--zx-muted);
+}
+
+.ws-status-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: #b6c8dd;
+  font-size: 14px;
+  margin-bottom: 24px;
+}
+
+.ws-menu {
+  z-index: 120;
+  padding: 6px;
+  min-width: 190px;
+  max-width: min(360px, calc(100vw - 24px));
+  border-radius: 12px;
+  background: var(--zx-line);
+  box-shadow: 0 10px 32px #0007;
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin);
+  animation: ws-menu-in 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.ws-dialog.ws-user-center-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, calc(100vw - 24px));
+  max-width: none;
+  height: min(640px, calc(100dvh - 48px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #223041;
+  background: var(--zx-side);
+  color: #eef2f6;
+}
+
+.ws-dialog.ws-cmdk-dialog {
+  width: min(580px, calc(100vw - 24px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid #243243;
+  background: var(--zx-side);
+  color: #eef2f6;
+  animation: none;
+}
+
+.ws-dialog.ws-cmdk-dialog input:focus-visible {
+  outline: none;
+}
+
+.ws-dialog.ws-user-center-dialog [role="switch"] {
+  padding: 0;
+  border-radius: 999px;
+}
+
+.ws-dialog.ws-user-center-dialog [role="switch"][data-state="checked"] {
+  background: #6797c7;
+}
+
+.ws-dialog.ws-user-center-dialog [role="switch"][data-state="unchecked"] {
+  background: var(--zx-line);
+}
+
+.zx-keys { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+
+.zx-keys kbd {
+  display: inline-grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--zx-line);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--zx-raised);
+  color: var(--zx-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.ws-menu[data-state="closed"] {
+  animation: ws-menu-out 110ms ease-out;
+}
+
+.ws-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 14px;
+  outline: none;
+  cursor: pointer;
+  color: var(--zx-text);
+}
+
+.ws-menu-item[data-highlighted] {
+  background: #34475f;
+}
+
+.ws-menu-item[data-disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ws-menu-item.ws-danger {
+  color: #edb4ab;
+}
+
+.ws-menu-caption {
+  padding: 10px 12px;
+  color: #b4c2d4;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+@keyframes ws-overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ws-overlay-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes ws-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.97);
+  }
+}
+
+@keyframes ws-dialog-out {
+  to {
+    opacity: 0;
+    transform: translate(-50%, -48%) scale(0.98);
+  }
+}
+
+@keyframes ws-sheet-right-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(100%);
+  }
+}
+
+@keyframes ws-sheet-right-out {
+  to {
+    opacity: 0.6;
+    transform: translateX(100%);
+  }
+}
+
+@keyframes ws-sheet-left-in {
+  from {
+    opacity: 0.6;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes ws-sheet-left-out {
+  to {
+    opacity: 0.6;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes ws-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-3px);
+  }
+}
+
+@keyframes ws-menu-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}

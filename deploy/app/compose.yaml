@@ -1,0 +1,175 @@
+name: zhouxu
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-2.19.0}
+    container_name: zhouxu-opensearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      # Keep the old cluster name as the default so an existing 2.19 data
+      # directory can be mounted without an unnecessary data migration.
+      cluster.name: ${OPENSEARCH_CLUSTER_NAME:-maritime-law-dev}
+      bootstrap.memory_lock: "true"
+      OPENSEARCH_JAVA_OPTS: ${OPENSEARCH_JAVA_OPTS:--Xms2g -Xmx2g}
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?Set OPENSEARCH_INITIAL_ADMIN_PASSWORD in deploy/app/.env}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ${ZHOUXU_OPENSEARCH_DATA_DIR:-../../opensearch/vector_db_data/opensearch}:/usr/share/opensearch/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    expose:
+      - "9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS -u admin:$${OPENSEARCH_INITIAL_ADMIN_PASSWORD} https://127.0.0.1:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+  zhouxu-init:
+    image: ${ZHOUXU_API_IMAGE:-zhouxu-api:local}
+    build:
+      context: ../..
+      dockerfile: deploy/app/Dockerfile
+      target: api
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+        PYPI_INDEX: ${PYPI_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    container_name: zhouxu-init
+    restart: "no"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "2"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    env_file:
+      - ${ZHOUXU_RUNTIME_ENV_FILE:-.env}
+    environment:
+      ZHOUXU_OPENSEARCH_URL: https://opensearch:9200
+      ZHOUXU_OPENSEARCH_INSECURE: "1"
+      ZHOUXU_RUNTIME_ENV_FILE: /app/runtime.env
+      ZHOUXU_OPENSEARCH_CREDENTIAL_FILE: /app/runtime.env
+      ZHOUXU_INFORMATION_CARDS_DIR: /app/runtime-resources/information_cards
+    volumes:
+      - ${ZHOUXU_DATA_DIR:-../../data}:/app/data:ro
+      - ${ZHOUXU_OPENSEARCH_DIR:-../../opensearch}:/app/opensearch:ro
+      - ${ZHOUXU_INFORMATION_CARDS_DIR:-../../data/research/information_cards}:/app/runtime-resources/information_cards:ro
+      # The init script and the existing index publisher both read this path.
+      # Keep the one deployment env file as the only password source.
+      - type: bind
+        source: ${ZHOUXU_RUNTIME_ENV_FILE:-.env}
+        target: /app/runtime.env
+        read_only: true
+    command: ["python", "-B", "/app/start/common/ensure_indexes.py", "--project-root", "/app", "--url", "https://opensearch:9200", "--allow-remote", "--timeout", "600"]
+
+  zhouxu-api:
+    image: ${ZHOUXU_API_IMAGE:-zhouxu-api:local}
+    build:
+      context: ../..
+      dockerfile: deploy/app/Dockerfile
+      target: api
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+        PYPI_INDEX: ${PYPI_INDEX:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    container_name: zhouxu-api
+    restart: unless-stopped
+    depends_on:
+      zhouxu-init:
+        condition: service_completed_successfully
+    env_file:
+      - ${ZHOUXU_RUNTIME_ENV_FILE:-.env}
+    environment:
+      ZHOUXU_OPENSEARCH_URL: https://opensearch:9200
+      ZHOUXU_OPENSEARCH_INSECURE: "1"
+      ZHOUXU_RUNTIME_ENV_FILE: /app/runtime.env
+      ZHOUXU_OPENSEARCH_CREDENTIAL_FILE: /app/runtime.env
+      ZHOUXU_INFORMATION_CARDS_DIR: /app/runtime-resources/information_cards
+      ZHOUXU_CAPABILITY_CARDS_DIR: /app/runtime-resources/capability_cards
+      ZHOUXU_CSL_PAPER_SKILL_DIR: /app/backend/skills/csl-law-paper-generator
+      ZHOUXU_PAPER_ORIGINALS_DIR: /app/runtime-resources/papers
+      ZHOUXU_DATABASE_URL: sqlite:////var/lib/zhouxu/db/zhouxu.sqlite3
+      ZHOUXU_RUN_STORE_PATH: /var/lib/zhouxu/db/runs.sqlite3
+      ZHOUXU_SEED_DB_PATH: /app/backups/clean-seed-20261204.sqlite3
+      # The API already runs inside Docker. Run workspace commands there,
+      # rather than requiring a second Docker daemon/socket inside the image.
+      ZHOUXU_EXECUTION_PROVIDER: native
+    security_opt:
+      # Bubblewrap creates the per-command user/PID/network namespaces. The
+      # profile starts from Docker's default deny list and permits only the
+      # namespace setup syscalls; it is never unconfined or privileged.
+      - seccomp=./seccomp-execution.json
+      - no-new-privileges:true
+    # These are API-container totals, not per-Run aggregate quotas. Per-command
+    # memory/CPU rlimits and timeouts are additionally enforced by the runtime.
+    mem_limit: ${ZHOUXU_API_MEMORY_LIMIT:-16g}
+    cpus: ${ZHOUXU_API_CPUS:-4}
+    pids_limit: ${ZHOUXU_API_PIDS_LIMIT:-2048}
+    volumes:
+      - ${ZHOUXU_DATA_DIR:-../../data}:/app/data
+      # SQLite WAL must stay inside Linux; Windows bind mounts are not a
+      # shared-memory/locking boundary suitable for live runtime databases.
+      - zhouxu_db:/var/lib/zhouxu/db
+      - ../../backups:/app/backups:ro
+      - ${ZHOUXU_OPENSEARCH_DIR:-../../opensearch}:/app/opensearch:ro
+      - ${ZHOUXU_INFORMATION_CARDS_DIR:-../../data/research/information_cards}:/app/runtime-resources/information_cards:ro
+      - ${ZHOUXU_CAPABILITY_CARDS_DIR:-../../data/research/capability_cards}:/app/runtime-resources/capability_cards:ro
+      - ${ZHOUXU_PDF_DIR:-../../data/research/papers/PDF}:/app/runtime-resources/papers/PDF:ro
+      - ${ZHOUXU_MD_DIR:-../../data/research/papers/md}:/app/runtime-resources/papers/md:ro
+      # BGE-M3 is pinned and loaded offline at runtime. Keep the model outside
+      # the image so the same API image can run with a host-mounted model cache.
+      - ${ZHOUXU_HF_CACHE_DIR:-../../models/huggingface}:/root/.cache/huggingface:ro
+      - ${ZHOUXU_PAPER_FONT_DIR:-../../models/fonts}:/usr/share/fonts/zhouxu:ro
+      - type: bind
+        source: ${ZHOUXU_RUNTIME_ENV_FILE:-.env}
+        target: /app/runtime.env
+        read_only: true
+    expose:
+      - "8010"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    command: ["sh", "-c", "python -B /app/start/common/runtime_volume.py check && exec uvicorn backend.main:create_app --factory --host 0.0.0.0 --port 8010 --workers 1"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  zhouxu-web:
+    image: ${ZHOUXU_WEB_IMAGE:-zhouxu-web:local}
+    build:
+      context: ../..
+      dockerfile: deploy/app/Dockerfile
+      target: web
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    container_name: zhouxu-web
+    restart: unless-stopped
+    depends_on:
+      zhouxu-api:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    ports:
+      # Keep the app behind ECS Nginx/FRP; only the local host may reach it.
+      - "127.0.0.1:${ZHOUXU_WEB_PORT:-18080}:80"
+
+volumes:
+  zhouxu_db:

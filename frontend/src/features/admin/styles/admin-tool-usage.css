@@ -1,0 +1,4 @@
+.admin-tool-usage-body { display: grid; gap: 10px; min-width: 0; }
+.admin-tool-usage-totals, .admin-tool-usage-skills { display: flex; flex-wrap: wrap; gap: 6px; }
+.admin-tool-usage-table { min-width: 560px; }
+.admin-tool-usage { min-width: 0; }
