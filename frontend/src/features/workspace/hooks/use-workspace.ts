@@ -125,7 +125,9 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
     const previousId = modelProfileId;
     setModelProfileId(profile.profile_id);
     try { sessionStorage.setItem(modelKey, profile.profile_id); } catch { /* Keep memory choice. */ }
-    if (!profile.thinking_modes.includes(thinkingMode)) setThinkingMode(profile.default_thinking_mode);
+    if (previousId !== profile.profile_id || !profile.thinking_modes.includes(thinkingMode)) {
+      setThinkingMode(profile.default_thinking_mode);
+    }
     if (announce && previousId !== profile.profile_id) {
       const conversationId = id || "new";
       const latestRun = [...(detail.data?.messages.filter((m) => m.role === "user") ?? []).map((m) => ({

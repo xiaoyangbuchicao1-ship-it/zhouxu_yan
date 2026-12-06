@@ -192,9 +192,9 @@ def normalize_context(
     items = [i for i in items if i.id in historical] + [
         i for i in items if i.id not in historical
     ]
+    _append_candidates(items, candidates)
     if task_state is not None:
-        items.insert(
-            0,
+        items.append(
             ContextItem(
                 id=f"task-state:{task_state.task_id}",
                 type="message",
@@ -202,10 +202,8 @@ def normalize_context(
                 kind="task.state",
                 role="user",
                 body=task_state.model_dump(mode="json"),
-            ),
+            )
         )
-
-    _append_candidates(items, candidates)
     return items
 
 

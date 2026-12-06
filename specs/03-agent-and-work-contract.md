@@ -109,3 +109,9 @@
 - **THEN** 适配器保留脱敏后的原始错误载荷写入日志与事件诊断，将上游服务端断流/过载/限流错误归类为可重试的 `model_unavailable`（余额/配额不足归类为 `model_quota_exhausted`），且即便此前已流式输出前置文本也抛出可重试 `PortError` 交由内核自动重试，不得误归类为不可重试错误或 0 次重试直接失败。
 - **WHEN** Run 因 `round_limit`、`timeout`、`deliverable_missing`、`model_invalid_response`、`model_unavailable` 或 `model_output_incomplete` 停止且无可见正文输出
 - **THEN** `recovery_for_state` 提供清晰非故障感文案（`round_limit` 为“已达到单轮步数上限，为节省额度已自动停下；当前内容与工作区文件已保留。点击“继续”即可继续完成。”），且 `WorkspaceService.context_records` 将已完成步骤线索摘要带入下一轮历史，确保新一轮“继续”对话不重复空转。
+
+### Requirement C20: 前缀缓存稳定布局与技能读取参数容错
+- **WHEN** 智能体在同一 Run 内推进多轮工具调用（未触发压缩裁剪前）
+- **THEN** 每轮动态变化的 `task-state`、`context-inventory` 与 `active-skill-state` 均置于消息序列末尾，严禁插入历史对话与既有 `tool_call`/`tool_result` 之前，确保上游 Prompt Cache 前缀逐字节稳定。
+- **WHEN** 模型调用 `read_skill` 时传入带 `v` 前缀的版本号（如 `"v1"`）或空串 / `"SKILL.md"` 作为 `resource`
+- **THEN** `SkillReadTool` 归一化后正常读取对应内置技能正文，不误报 `invalid_arguments` 造成多轮纠偏空转；聊天模式下 `request_work_mode` 工具描述明确说明只读检索类 Skill 已直接开放、无需申请升级工作模式，防止普通法条问答误触发“等待你的补充”。

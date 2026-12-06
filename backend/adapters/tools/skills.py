@@ -101,8 +101,12 @@ class SkillReadTool:
                 raise ValueError
             name = name.strip()
             resource = arguments.get("resource")
-            if resource is not None and not isinstance(resource, str):
-                raise ValueError
+            if resource is not None:
+                if not isinstance(resource, str):
+                    raise ValueError
+                resource = resource.strip()
+                if not resource or resource.lower() == "skill.md":
+                    resource = None
             resources: tuple[str, ...] = ()
             package_path = None
             runtime_instructions = ""
@@ -152,7 +156,8 @@ class SkillReadTool:
                         outcome="error",
                         error=self.settings.error("tool_not_available_in_mode"),
                     )
-                if version is not None and str(version) not in {
+                normalized_version = str(version).strip().lstrip("vV") if version is not None else None
+                if normalized_version is not None and normalized_version not in {
                     descriptor.version,
                     *descriptor.compatible_versions,
                 }:

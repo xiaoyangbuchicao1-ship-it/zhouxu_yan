@@ -458,6 +458,75 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ctx.exception.error.retryable)
         self.assertIn("Upstream stream dropped", ctx.exception.detail.get("upstream_message", ""))
 
+    def test_dynamic_runtime_state_items_stay_at_tail_for_prefix_cache(self):
+        from backend.adapters.llm.deepseek import DeepSeekModel
+        from backend.adapters.storage.memory_events import MemoryEventSink
+        from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, RunInput
+        from backend.contracts.modules.memory import MemoryRecord, TaskState, TaskStep
+        from backend.contracts.modules.perception import ContextAssembly, ContextItem
+        from backend.contracts.schemas.core import ModuleRequest
+        from backend.domains.agent.perception.inventory import organize_context
+        from backend.domains.agent.perception.normalize import normalize_context
+        from pydantic import SecretStr
+
+        settings = load_settings().model_copy(deep=True)
+        model = DeepSeekModel(settings, SecretStr("k"), MemoryEventSink())
+        run_input = RunInput(text="海商法第22条", mode="chat")
+        rec_call = MemoryRecord(
+            record_id="rec-call-1", session_id="s1", run_id="r1", task_id="t1", source="reasoning", kind="decision",
+            body={"proposal": {"kind": "action", "action_requests": [{"action_id": "a1", "tool_name": "dynamic_rag_search", "arguments": {"query": "海商法第22条"}}]}},
+        )
+        rec_act = MemoryRecord(
+            record_id="rec-act-1", session_id="s1", run_id="r1", task_id="t1", source="action", kind="tool_reference",
+            body={"action": {"tool_name": "dynamic_rag_search", "action_id": "a1", "outcome": "ok", "result": {"hits": [{"text": "第二十二条 船舶优先权"}]}}},
+        )
+        task1 = TaskState(session_id="s1", task_id="t1", goal="海商法第22条", steps=[TaskStep(step_id="a1", title="检索法规", status="completed")])
+        items1 = organize_context(normalize_context(run_input, [rec_call, rec_act], [], run_id="r1", task_state=task1), settings.context_policy)
+        req1 = ModuleRequest(run_id="r1", call_id="c1", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items1, assembly=ContextAssembly()), tools=[]))
+        msgs1 = model._messages(req1)
+
+        rec_call2 = MemoryRecord(
+            record_id="rec-call-2", session_id="s1", run_id="r1", task_id="t1", source="reasoning", kind="decision",
+            body={"proposal": {"kind": "action", "action_requests": [{"action_id": "a2", "tool_name": "search_cases", "arguments": {"query": "船舶优先权"}}]}},
+        )
+        rec_act2 = MemoryRecord(
+            record_id="rec-act-2", session_id="s1", run_id="r1", task_id="t1", source="action", kind="tool_reference",
+            body={"action": {"tool_name": "search_cases", "action_id": "a2", "outcome": "ok", "result": {"cases": [{"title": "案例1"}]}}},
+        )
+        task2 = TaskState(
+            session_id="s1", task_id="t1", goal="海商法第22条",
+            steps=[TaskStep(step_id="a1", title="检索法规", status="completed"), TaskStep(step_id="a2", title="检索案例", status="completed")],
+        )
+        skill_cand = ContextItem(id="active-skill-state", type="message", source="harness", role="user", kind="skill.activation", body={"skills": [{"skill_id": "maritime-legal-research", "version": "1"}]})
+        items2 = organize_context(normalize_context(run_input, [rec_call, rec_act, rec_call2, rec_act2], [skill_cand], run_id="r1", task_state=task2), settings.context_policy)
+        req2 = ModuleRequest(run_id="r1", call_id="c2", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items2, assembly=ContextAssembly()), tools=[]))
+        msgs2 = model._messages(req2)
+
+        # Prefix covering system + current_user_request + round-1 tool_call + round-1 tool_result must be byte-identical.
+        prefix_end = next(i for i, m in enumerate(msgs1) if m.get("role") == "tool") + 1
+        self.assertGreaterEqual(prefix_end, 4)
+        self.assertEqual(msgs1[:prefix_end], msgs2[:prefix_end])
+
+    async def test_read_skill_accepts_v_prefixed_version_and_default_skill_md_resource(self):
+        from backend.adapters.tools.skills import SkillReadTool
+        from backend.contracts.modules.loop import ActionRequest
+        from backend.contracts.schemas.core import ModuleRequest
+
+        tool = SkillReadTool(default_skill_registry(), load_settings())
+        for args in [
+            {"skill_id": "maritime-legal-research", "version": "v1"},
+            {"skill_id": "maritime-legal-research", "version": "V1", "resource": ""},
+            {"skill_id": "maritime-legal-research", "resource": "SKILL.md"},
+        ]:
+            res = await tool.execute_context(
+                ModuleRequest(run_id="r1", call_id="c1", input=ActionRequest(action_id="a1", tool_name="read_skill", arguments=args), context={"mode": "chat"})
+            )
+            self.assertEqual(res.outcome, "ok", args)
+            self.assertEqual(res.result["skill_id"], "maritime-legal-research")
+        from backend.domains.agent.helpers import REQUEST_WORK_MODE_TOOL
+        self.assertNotIn("需要读取 Skill", REQUEST_WORK_MODE_TOOL.description)
+        self.assertIn("只读检索类 Skill", REQUEST_WORK_MODE_TOOL.description)
+
     def test_round_limit_message_and_context_records_summary_without_answer(self):
         from backend.domains.agent.recovery import recovery_for_state
         from backend.domains.workspace.conversations import WorkspaceService

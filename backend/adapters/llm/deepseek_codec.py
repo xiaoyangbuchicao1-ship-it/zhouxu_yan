@@ -193,6 +193,9 @@ def build_messages(model, request: ModuleRequest[ReasoningInput]) -> list[dict]:
             if item.id == "run-continuation-guidance" and item.source == "harness":
                 continuation_messages.append({"role": "user", "name": "run_continuation_guidance", "content": json.dumps(body, ensure_ascii=False)})
                 continue
+            if item.id == "active-skill-state" and item.source == "harness":
+                continuation_messages.append({"role": "user", "name": "active_skill_state", "content": json.dumps(body, ensure_ascii=False)})
+                continue
             if item.source == "tool_reference":
                 body = reference_view(body)
             if item.id == "current-user":
@@ -279,13 +282,9 @@ def build_messages(model, request: ModuleRequest[ReasoningInput]) -> list[dict]:
             )
     # Do not insert user images BETWEEN parallel tool results. All tool
     # exchanges remain protocol-complete before appended attributed images.
-    if inventory_messages:
-        insert_at = next(
-            (idx + 1 for idx, msg in enumerate(messages) if msg.get("name") == "current_user_request"),
-            1 if messages and messages[0].get("role") == "system" else 0,
-        )
-        messages = messages[:insert_at] + inventory_messages + messages[insert_at:]
-    return messages + image_messages + user_responses + continuation_messages
+    # Keep dynamic per-round harness/runtime state at the tail so the entire
+    # system + history + material + tool exchange prefix remains byte-identical for prompt caching.
+    return messages + image_messages + user_responses + inventory_messages + continuation_messages
 
 def build_control_tools(model, purpose: str) -> list[ToolSpec]:
     if purpose != "main" and not model._explicit(purpose):

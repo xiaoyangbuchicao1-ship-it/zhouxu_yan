@@ -130,4 +130,6 @@ test("取消继续处理与会话内排队调度，发送按钮运行中原地�
   assert.match(composer, /receiving\s*\?\s*\([\s\S]*ws-stop[\s\S]*\)\s*:\s*\([\s\S]*ws-send/);
   const palette = read("features/workspace/CommandPalette.tsx");
   assert.ok(!palette.includes("继续处理当前任务"));
+  const workspaceHook = read("features/workspace/hooks/use-workspace.ts");
+  assert.ok(workspaceHook.includes("previousId !== profile.profile_id || !profile.thinking_modes.includes(thinkingMode)"));
 });

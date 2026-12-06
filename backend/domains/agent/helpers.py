@@ -34,8 +34,9 @@ class Halt(Exception):
 REQUEST_WORK_MODE_TOOL = ToolSpec(
     name="request_work_mode",
     description=(
-        "当前为聊天模式。任务需要读取 Skill、写入或修改文件、执行代码、编译，"
-        "或产生其他外部副作用时，必须先调用此工具请求用户明确授权。"
+        "当前为聊天模式（已直接开放只读法规/案例/论文检索与只读检索类 Skill，无需申请升级）。"
+        "仅当任务需要写入或修改文件、执行代码、编译生成 PDF/Word、使用工作模式专属技能包，"
+        "或产生其他外部副作用时，才调用此工具请求用户明确授权升级。"
     ),
     parameters={"type": "object", "properties": {}, "additionalProperties": False},
     kind="control",
@@ -46,7 +47,7 @@ REQUEST_WORK_MODE_TOOL = ToolSpec(
 def mode_upgrade_request_spec() -> dict:
     return {
         "kind": "mode_upgrade",
-        "question": "当前任务需要工作模式才能继续（Skill、写入、执行、编译或其他外部操作）。要继续当前任务吗？",
+        "question": "当前任务需要工作模式才能继续（写入文件、执行脚本、编译文档或使用工作模式技能）。要继续当前任务吗？",
         "options": [
             {"value": "upgrade_work", "label": "升级为工作模式"},
             {"value": "keep_chat", "label": "保持聊天模式"},

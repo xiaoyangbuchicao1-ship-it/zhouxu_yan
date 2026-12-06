@@ -157,5 +157,4 @@ def organize_context(items, policy):
             else None,
         },
     )
-    pos = next((idx + 1 for idx, item in enumerate(items) if item.id == "current-user"), len(items))
-    return items[:pos] + [index] + items[pos:]
+    return [*items, index]
