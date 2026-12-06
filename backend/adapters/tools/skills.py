@@ -156,12 +156,11 @@ class SkillReadTool:
                         outcome="error",
                         error=self.settings.error("tool_not_available_in_mode"),
                     )
-                normalized_version = str(version).strip().lstrip("vV") if version is not None else None
-                if normalized_version is not None and normalized_version not in {
-                    descriptor.version,
-                    *descriptor.compatible_versions,
-                }:
-                    raise SkillNotFound("skill_version_not_found")
+                if version is not None:
+                    raw_ver = str(version).strip().strip("\"'").strip().lstrip("vV")
+                    allowed_vers = {descriptor.version, *descriptor.compatible_versions}
+                    if raw_ver not in allowed_vers and f"{raw_ver}.0" not in allowed_vers:
+                        raise SkillNotFound("skill_version_not_found")
                 body = self.registry.read_resource(name, resource) if resource else self.registry.read(name)
                 resources = self.registry.resources(name)
                 runtime_instructions = descriptor.runtime_instructions

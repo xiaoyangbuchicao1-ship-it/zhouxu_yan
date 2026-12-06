@@ -308,11 +308,21 @@ class WorkConvergenceAndCompactionTests(unittest.IsolatedAsyncioTestCase):
                 tool_counts={},
             )
         )
-        # work + csl-law-paper-generator converges at round >= 22 with zero write
+        # work + csl-law-paper-generator converges at round >= 14, ext_calls >= 20, or context_tokens >= 110_000 with zero write
         self.assertFalse(
             should_converge(
                 mode="work",
-                round_index=21,
+                round_index=13,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"dynamic_rag_search": 5},
+                context_tokens=80_000,
+            )
+        )
+        self.assertTrue(
+            should_converge(
+                mode="work",
+                round_index=14,
                 max_rounds=80,
                 active_skills=[{"skill_id": "csl-law-paper-generator"}],
                 tool_counts={},
@@ -321,20 +331,47 @@ class WorkConvergenceAndCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             should_converge(
                 mode="work",
-                round_index=22,
+                round_index=6,
                 max_rounds=80,
                 active_skills=[{"skill_id": "csl-law-paper-generator"}],
-                tool_counts={},
+                tool_counts={"dynamic_rag_search": 10, "search_cases": 6, "web_search": 4},
             )
         )
+        # Only 2 early capability-card calls must NOT trigger context-token convergence before real retrieval runs
+        self.assertFalse(
+            should_converge(
+                mode="work",
+                round_index=5,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"capability_card_select": 1, "capability_card_read": 1},
+                context_tokens=115_000,
+            )
+        )
+        self.assertTrue(
+            should_converge(
+                mode="work",
+                round_index=5,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"dynamic_rag_search": 2, "search_cases": 1, "web_search": 1},
+                context_tokens=112_000,
+            )
+        )
+        # Real API input_tokens must take precedence over pessimistic UTF-8 byte estimate
+        resolve_ctx = getattr(agent_helpers, "resolve_convergence_context_tokens", None)
+        self.assertIsNotNone(resolve_ctx)
+        self.assertEqual(resolve_ctx(27_215, 148_000), 27_215)
+        self.assertEqual(resolve_ctx(0, 150_000), 50_000)
         # If write already happened, stay open until final 15 rounds unless paper_compile done
         self.assertFalse(
             should_converge(
                 mode="work",
-                round_index=22,
+                round_index=14,
                 max_rounds=80,
                 active_skills=[{"skill_id": "csl-law-paper-generator"}],
-                tool_counts={"write": 1},
+                tool_counts={"write": 1, "dynamic_rag_search": 25},
+                context_tokens=150_000,
             )
         )
         self.assertTrue(

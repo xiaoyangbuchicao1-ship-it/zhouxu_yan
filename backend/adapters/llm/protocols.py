@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from copy import deepcopy
@@ -19,7 +20,9 @@ from backend.adapters.llm.deepseek import (
     _async_error_body,
     _sync_error_body,
     _upstream_message,
+    extract_usage_metrics,
     is_quota_or_balance_error,
+    log_model_usage,
     upstream_status_error,
 )
 from backend.adapters.llm.deepseek_codec import infer_run_mode
@@ -168,20 +171,33 @@ class NativeProtocolModel(DeepSeekModel):
         if not response.is_success:
             raise upstream_status_error(self.settings, response.status_code, body_text)
 
-    def _event(self, request, status, began, tokens, http_status, error_code=None, first_frame_ms=None, upstream_message=None):
+    def _event(self, request, status, began, tokens, http_status, error_code=None, first_frame_ms=None, upstream_message=None, usage=None):
+        elapsed = perf_counter() - began
+        self.note_usage(request.run_id, usage)
+        log_model_usage(
+            logger,
+            run_id=request.run_id,
+            call_id=request.call_id,
+            protocol=self.settings.model.protocol,
+            model_name=self.settings.model.name,
+            usage_metrics=usage,
+            elapsed_seconds=elapsed,
+            first_frame_ms=first_frame_ms,
+        )
         self.events.emit(RunEvent(
             run_id=request.run_id, call_id=request.call_id, module="model",
             phase="model", event_type="model", status=status,
-            elapsed_seconds=perf_counter() - began, total_tokens=tokens,
+            elapsed_seconds=elapsed, total_tokens=tokens,
             error_code=error_code,
             diagnostics={"protocol": self.settings.model.protocol,
                          "model": self.settings.model.name, "actual_model": self.settings.model.name,
                          "http_status": http_status, "first_frame_ms": first_frame_ms,
-                         "upstream_message": upstream_message},
+                         "upstream_message": upstream_message,
+                         **({"usage": usage} if usage else {})},
         ))
 
     async def decide(self, request):
-        began, status, tokens, http_status, error_code, upstream = perf_counter(), "failed", None, None, None, None
+        began, status, tokens, http_status, error_code, upstream, usage_metrics = perf_counter(), "failed", None, None, None, None, None
         try:
             response = await self.client.post(
                 self._request_endpoint(), json=self._payload(request),
@@ -194,7 +210,9 @@ class NativeProtocolModel(DeepSeekModel):
             http_status = response.status_code
             body_text = "" if response.is_success else _sync_error_body(response)
             self._check_status(response, body_text)
-            decision, tokens = self._decode_native(request, response.json())
+            raw_data = response.json()
+            usage_metrics = extract_usage_metrics(self.settings.model.protocol, raw_data.get("usage"))
+            decision, tokens = self._decode_native(request, raw_data)
             status = "incomplete" if decision.incomplete else "ok"
             return decision
         except EndpointPolicyError:
@@ -219,7 +237,7 @@ class NativeProtocolModel(DeepSeekModel):
             error_code = "model_invalid_response"
             raise PortError(self.settings.error(error_code, retryable=True)) from exc
         finally:
-            self._event(request, status, began, tokens, http_status, error_code, upstream_message=upstream)
+            self._event(request, status, began, tokens, http_status, error_code, upstream_message=upstream, usage=usage_metrics)
 
     @staticmethod
     async def _sse(response):
@@ -244,7 +262,7 @@ class NativeProtocolModel(DeepSeekModel):
                 yield json.loads(raw)
 
     async def decide_stream(self, request, on_delta):
-        began, status, tokens, http_status, error_code, upstream = perf_counter(), "failed", None, None, None, None
+        began, status, tokens, http_status, error_code, upstream, usage_metrics = perf_counter(), "failed", None, None, None, None, None
         public = PublicText(request.input.perceived.items)
         shown = []
         state = self._stream_state(request)
@@ -273,6 +291,7 @@ class NativeProtocolModel(DeepSeekModel):
                             if visible:
                                 await on_delta(visible)
                     data = self._stream_response(state)
+            usage_metrics = extract_usage_metrics(self.settings.model.protocol, data.get("usage"))
             decision, tokens = self._decode_native(request, data)
             tail = public.push("", final=True)
             if tail:
@@ -313,7 +332,7 @@ class NativeProtocolModel(DeepSeekModel):
                                         incomplete=True, finish_reason=error_code)
             raise PortError(self.settings.error(error_code, retryable=True), {"upstream_message": upstream}) from exc
         finally:
-            self._event(request, status, began, tokens, http_status, error_code, first_frame_ms, upstream)
+            self._event(request, status, began, tokens, http_status, error_code, first_frame_ms, upstream, usage=usage_metrics)
 
 
 class OpenAIResponsesModel(NativeProtocolModel):
@@ -386,6 +405,10 @@ class OpenAIResponsesModel(NativeProtocolModel):
         tools = self._tools(request.input)
         if tools:
             packet["tools"] = [{"type": "function", **item["function"]} for item in tools]
+        ctx = request.context if isinstance(request.context, dict) else {}
+        cache_scope = ctx.get("conversation_id") or request.run_id
+        if cache_scope:
+            packet["prompt_cache_key"] = f"zx:{hashlib.sha256(str(cache_scope).encode('utf-8')).hexdigest()[:32]}"
         if cfg.relay_effort_supported:
             effort = (
                 "low"
@@ -411,7 +434,7 @@ class OpenAIResponsesModel(NativeProtocolModel):
         info = {"upstream_message": f"responses_stream_error({err_code or 'unknown'}): {detail}"[:300]}
         if is_quota_or_balance_error(429, raw):
             return PortError(self.settings.error("model_quota_exhausted"), info)
-        if err_code in {"server_error", "rate_limit_exceeded", "overloaded", "api_error", "timeout", "upstream_error"} or "stream" in detail.lower() or "upstream" in detail.lower():
+        if err_code in {"server_error", "rate_limit_exceeded", "api_error", "timeout", "upstream_error"} or "overload" in err_code or "stream" in detail.lower() or "upstream" in detail.lower():
             return PortError(self.settings.error("model_unavailable", retryable=True), info)
         return PortError(self.settings.error("model_invalid_response", retryable=True), info)
 

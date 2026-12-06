@@ -56,6 +56,76 @@ _QUOTA_BALANCE_TOKENS = (
 )
 
 
+def extract_usage_metrics(protocol: str, usage: dict | None) -> dict | None:
+    """Normalize prompt/cache/output token accounting across DeepSeek, OpenAI Responses, and Anthropic."""
+    if not isinstance(usage, dict) or not usage:
+        return None
+    if protocol == "anthropic_messages":
+        raw_input = int(usage.get("input_tokens") or 0)
+        cache_write = int(usage.get("cache_creation_input_tokens") or 0)
+        cached = int(usage.get("cache_read_input_tokens") or 0)
+        total_input = raw_input + cache_write + cached
+        output = int(usage.get("output_tokens") or 0)
+        total = total_input + output
+    elif protocol == "openai_responses":
+        total_input = int(usage.get("input_tokens") or 0)
+        details = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
+        cached = int(details.get("cached_tokens") or 0)
+        cache_write = 0
+        output = int(usage.get("output_tokens") or 0)
+        total = int(usage.get("total_tokens") or (total_input + output))
+    else:
+        total_input = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+        cached = int(usage.get("prompt_cache_hit_tokens") or details.get("cached_tokens") or 0)
+        cache_write = 0
+        output = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        total = int(usage.get("total_tokens") or (total_input + output))
+    uncached = max(0, total_input - cached)
+    ratio = round(cached / total_input, 4) if total_input > 0 else 0.0
+    return {
+        "input_tokens": total_input,
+        "cached_tokens": cached,
+        "cache_creation_tokens": cache_write,
+        "uncached_input_tokens": uncached,
+        "output_tokens": output,
+        "total_tokens": total,
+        "cache_hit_ratio": ratio,
+    }
+
+
+def log_model_usage(
+    log: logging.Logger,
+    *,
+    run_id: str,
+    call_id: str,
+    protocol: str,
+    model_name: str,
+    usage_metrics: dict | None,
+    elapsed_seconds: float,
+    first_frame_ms: float | None = None,
+) -> None:
+    if not usage_metrics:
+        return
+    uvicorn_log = logging.getLogger("uvicorn.error")
+    target_log = uvicorn_log if uvicorn_log.hasHandlers() else log
+    target_log.info(
+        "model_usage run=%s call=%s protocol=%s model=%s input=%d cached=%d cache_write=%d uncached=%d output=%d hit_ratio=%.4f elapsed=%.2fs first_frame_ms=%s",
+        run_id,
+        call_id,
+        protocol,
+        model_name,
+        usage_metrics["input_tokens"],
+        usage_metrics["cached_tokens"],
+        usage_metrics["cache_creation_tokens"],
+        usage_metrics["uncached_input_tokens"],
+        usage_metrics["output_tokens"],
+        usage_metrics["cache_hit_ratio"],
+        elapsed_seconds,
+        first_frame_ms,
+    )
+
+
 def is_quota_or_balance_error(status_code: int, body_text: str = "") -> bool:
     """Detect upstream provider balance/quota exhaustion without misclassifying rate limits."""
 
@@ -150,6 +220,7 @@ class DeepSeekModel:
     ):
         self.settings, self.events = settings, events
         self._continuations: dict[str, dict] = {}
+        self._last_input_tokens: dict[str, int] = {}
         self.budget = ModelBudget(settings)
         try:
             validate_model_endpoint(
@@ -172,6 +243,13 @@ class DeepSeekModel:
 
     def supports_images(self):
         return self.budget.capability.image_transport != "none"
+
+    def note_usage(self, run_id: str, usage_metrics: dict[str, int | float] | None) -> None:
+        if isinstance(usage_metrics, dict) and int(usage_metrics.get("input_tokens") or 0) > 0:
+            self._last_input_tokens[run_id] = int(usage_metrics["input_tokens"])
+
+    def last_input_tokens(self, run_id: str) -> int:
+        return int(getattr(self, "_last_input_tokens", {}).get(run_id, 0) or 0)
 
     def allocate_tool_context(self, used_tokens, call_count, image_count=0):
         return self.budget.allocate_tool_context(used_tokens, call_count, image_count)
@@ -197,6 +275,7 @@ class DeepSeekModel:
 
     async def __aexit__(self, *_):
         self._continuations.clear()
+        getattr(self, "_last_input_tokens", {}).clear()
         await self.client.aclose()
 
     def export_run_state(self, run_id):
@@ -218,6 +297,7 @@ class DeepSeekModel:
 
     def close_run(self, run_id):
         getattr(self, "_continuations", {}).pop(run_id, None)
+        getattr(self, "_last_input_tokens", {}).pop(run_id, None)
 
     @staticmethod
     def _decision_key(kind, text, missing_inputs):
@@ -271,6 +351,7 @@ class DeepSeekModel:
     async def decide(self, request: ModuleRequest[ReasoningInput]) -> DecisionProposal:
         began = perf_counter()
         tokens = None
+        usage_metrics = None
         status = "failed"
         try:
             from backend.adapters.llm.deepseek_codec import infer_run_mode
@@ -287,7 +368,10 @@ class DeepSeekModel:
                 raise upstream_status_error(self.settings, response.status_code, _sync_error_body(response))
             data = response.json()
             usage = data.get("usage")
-            if isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
+            usage_metrics = extract_usage_metrics(self.settings.model.protocol, usage)
+            if usage_metrics:
+                tokens = usage_metrics["total_tokens"]
+            elif isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
                 tokens = usage["total_tokens"]
             choice = data["choices"][0]
             decision = self._decode_message(request, choice["message"], choice.get("finish_reason"))
@@ -308,6 +392,17 @@ class DeepSeekModel:
                 self.settings.error("model_invalid_response", retryable=True)
             ) from None
         finally:
+            elapsed = perf_counter() - began
+            self.note_usage(request.run_id, usage_metrics)
+            log_model_usage(
+                logging.getLogger(__name__),
+                run_id=request.run_id,
+                call_id=request.call_id,
+                protocol=self.settings.model.protocol,
+                model_name=self.settings.model.name,
+                usage_metrics=usage_metrics,
+                elapsed_seconds=elapsed,
+            )
             try:
                 self.events.emit(
                     RunEvent(
@@ -316,8 +411,13 @@ class DeepSeekModel:
                         module="model",
                         phase="model",
                         status=status,
-                        elapsed_seconds=perf_counter() - began,
+                        elapsed_seconds=elapsed,
                         total_tokens=tokens,
+                        diagnostics={
+                            "protocol": self.settings.model.protocol,
+                            "model": self.settings.model.name,
+                            **({"usage": usage_metrics} if usage_metrics else {}),
+                        },
                     )
                 )
             except Exception as exc:

@@ -218,7 +218,7 @@ class ClaudeThinkingBindingTests(unittest.IsolatedAsyncioTestCase):
         calls = [a.model_dump() for a in decision.action_requests]
         items = []
         if extra_prefix:
-            items.append(ContextItem(id="task-state:t", type="message", source="memory", kind="task.state", role="user", body={"steps": ["changed"]}))
+            items.append(ContextItem(id="summary:compacted", type="message", source="memory", kind="memory.summary", role="user", body={"text": "compacted prefix changed"}))
         items += [
             ContextItem(id="calls", type="tool_call", source="reasoning", role="assistant", origin_run_id="probe-run", body={"calls": calls}),
             ContextItem(id="r0", type="tool_result", source="action", role="tool", origin_run_id="probe-run", body={**calls[0], "result": {"text": "ok"}}, links=[ContextLink(relation="responds_to", target_id="calls")]),

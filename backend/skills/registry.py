@@ -129,10 +129,10 @@ if _CSL_SKILL_PATH.is_file():
             "requires_work_mode": True,
             "required_tools": ["write", "paper_compile"],
             "preflight_tools": ["information_card_search", "dynamic_rag_search", "search_cases"],
-            "supersedes": ["maritime-paper-research"],
+            "supersedes": ["maritime-paper-research", "maritime-legal-research", "maritime-case-research"],
         },
         compatible_versions=("3.5",),
-        supersedes=("maritime-paper-research",),
+        supersedes=("maritime-paper-research", "maritime-legal-research", "maritime-case-research"),
         mode_scope="work",
         ready=True,
         runtime_instructions=(

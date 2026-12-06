@@ -136,6 +136,10 @@ def organize_context(items, policy):
         ),
         {},
     )
+    has_staged_inputs = any(i.id == "staged-workspace-inputs" and i.source == "harness" for i in items)
+    unstaged_materials = [m for m in materials if not has_staged_inputs]
+    if not unstaged_materials and not continuation:
+        return items
     index = ContextItem(
         id="context-inventory",
         type="message",

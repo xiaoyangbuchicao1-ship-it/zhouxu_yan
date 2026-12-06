@@ -29,6 +29,8 @@ async def stream_decide(
 
     began = perf_counter()
     tokens = None
+    raw_usage = None
+    first_frame_ms = None
     status = "failed"
     calls: dict[int, dict] = {}
     readers: dict[int, DeliveryText] = {}
@@ -80,11 +82,13 @@ async def stream_decide(
                 except json.JSONDecodeError as exc:
                     logger.debug("stream delta JSON ignored: %s", exc)
                     continue
+                if first_frame_ms is None:
+                    first_frame_ms = round((perf_counter() - began) * 1000, 1)
                 usage = data.get("usage")
-                if isinstance(usage, dict) and isinstance(
-                    usage.get("total_tokens"), int
-                ):
-                    tokens = usage["total_tokens"]
+                if isinstance(usage, dict) and usage:
+                    raw_usage = usage
+                    if isinstance(usage.get("total_tokens"), int):
+                        tokens = usage["total_tokens"]
                 choice = (data.get("choices") or [{}])[0]
                 finish_reason = choice.get("finish_reason") or finish_reason
                 delta = choice.get("delta") or {}
@@ -122,10 +126,10 @@ async def stream_decide(
         if plain_response is not None:
             data = plain_response
             usage = data.get("usage")
-            if isinstance(usage, dict) and isinstance(
-                usage.get("total_tokens"), int
-            ):
-                tokens = usage["total_tokens"]
+            if isinstance(usage, dict) and usage:
+                raw_usage = usage
+                if isinstance(usage.get("total_tokens"), int):
+                    tokens = usage["total_tokens"]
             choice = (data.get("choices") or [{}])[0]
             decision = model._decode_message(request, choice["message"], choice.get("finish_reason"))
             if decision.answer:
@@ -174,6 +178,24 @@ async def stream_decide(
             model.settings.error("model_invalid_response", retryable=True)
         ) from None
     finally:
+        from backend.adapters.llm.deepseek import extract_usage_metrics, log_model_usage
+
+        elapsed = perf_counter() - began
+        usage_metrics = extract_usage_metrics(model.settings.model.protocol, raw_usage)
+        if usage_metrics and tokens is None:
+            tokens = usage_metrics["total_tokens"]
+        if hasattr(model, "note_usage"):
+            model.note_usage(request.run_id, usage_metrics)
+        log_model_usage(
+            logger,
+            run_id=request.run_id,
+            call_id=request.call_id,
+            protocol=model.settings.model.protocol,
+            model_name=model.settings.model.name,
+            usage_metrics=usage_metrics,
+            elapsed_seconds=elapsed,
+            first_frame_ms=first_frame_ms,
+        )
         try:
             model.events.emit(
                 RunEvent(
@@ -182,8 +204,14 @@ async def stream_decide(
                     module="model",
                     phase="model",
                     status=status,
-                    elapsed_seconds=perf_counter() - began,
+                    elapsed_seconds=elapsed,
                     total_tokens=tokens,
+                    diagnostics={
+                        "protocol": model.settings.model.protocol,
+                        "model": model.settings.model.name,
+                        "first_frame_ms": first_frame_ms,
+                        **({"usage": usage_metrics} if usage_metrics else {}),
+                    },
                 )
             )
         except Exception as exc:  # cleanup: non-fatal telemetry emit in finally

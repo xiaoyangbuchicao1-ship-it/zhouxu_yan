@@ -38,7 +38,7 @@
 - **WHEN** `ContextRecovery` 在轮内提交摘要或 `reference_only` 回退后
 - **THEN** `compacted_record_ids` 必须立即过滤当轮重算前的 `memory.records`、`memory.items` 与 `memory.required_item_ids`（同时保留 `task_state`），防止同轮重试再次对已覆盖记录重复压缩；`ContextRecovery` 组包必须排除 `context-inventory` 与 `source="harness"` 的合成上下文项，且 `select_context` 保持 `measure([item]).tokens <= budget.target` 的单条工具结果内联阈值。
 - **WHEN** 运行处于 `work` 模式
-- **THEN** 轮次上限采用 `work_max_rounds = 80`；若激活 `csl-law-paper-generator` 且已执行 `>= 22` 轮仍未调用 `write`，或任意 `work` 运行进入末 `15` 轮（`round_index >= max_rounds - 15`）仍未完成 `paper_compile`，系统关闭外部检索/分页工具（`EXTERNAL_RESEARCH_TOOLS`），保留 `read`、`write`、`edit`、`bash`、`paper_compile` 与 `read_skill` 开放并注入一次性收敛提醒，防止超预算卡死。
+- **THEN** 轮次上限采用 `work_max_rounds = 80`；若激活 `csl-law-paper-generator` 且尚未调用 `write`，在满足**轮次 ≥ 14（`round_index >= 14`）、或外部检索累计 ≥ 20 次、或真实模型输入上下文 ≥ 110,000 tokens（优先取模型响应 `usage.input_tokens`，无实测值时按 `used_tokens // 3` 折算，且至少已完成 4 次外部检索，避免仅读取原稿与方法卡即误触发）**任意条件时，或任意 `work` 运行进入末 `15` 轮（`round_index >= max_rounds - 15`）仍未完成 `paper_compile`，系统通过 `exhausted_tools` 关闭外部检索/分页工具（`EXTERNAL_RESEARCH_TOOLS`），保留 `read`、`write`、`edit`、`bash`、`paper_compile` 与 `read_skill` 开放并注入一次性收敛提醒，防止超预算爆仓触发压缩或卡死。
 - **WHEN** 多个不同厂商/协议（如官方 `deepseek_chat_completions` 与中转 `openai_responses`）的 `work` 会话携绑定 `.docx` 材料并发执行并调用 `paper_compile`
 - **THEN** 模型路由上下文（`ContextVar` + `run_id`）、沙箱工作区、编译器瞬态沙箱与双账 SQLite 状态彼此隔离，互不串扰，每条并发任务均能独立产出可读且通过校验的 `.pdf` 与 `.docx` 交付文件。
 
@@ -113,5 +113,15 @@
 ### Requirement C20: 前缀缓存稳定布局与技能读取参数容错
 - **WHEN** 智能体在同一 Run 内推进多轮工具调用（未触发压缩裁剪前）
 - **THEN** 每轮动态变化的 `task-state`、`context-inventory` 与 `active-skill-state` 均置于消息序列末尾，严禁插入历史对话与既有 `tool_call`/`tool_result` 之前，确保上游 Prompt Cache 前缀逐字节稳定。
-- **WHEN** 模型调用 `read_skill` 时传入带 `v` 前缀的版本号（如 `"v1"`）或空串 / `"SKILL.md"` 作为 `resource`
-- **THEN** `SkillReadTool` 归一化后正常读取对应内置技能正文，不误报 `invalid_arguments` 造成多轮纠偏空转；聊天模式下 `request_work_mode` 工具描述明确说明只读检索类 Skill 已直接开放、无需申请升级工作模式，防止普通法条问答误触发“等待你的补充”。
+- **WHEN** 模型调用 `read_skill` 时传入带 `v` 前缀（如 `"v1"`）、整数主版本（如 `4` 对应 `"4.0"`）或多余引号（如 `'"4.0"'`）的版本号，或空串 / `"SKILL.md"` 作为 `resource`
+- **THEN** `SkillReadTool` 归一化后正常读取对应内置技能正文，不误报 `invalid_arguments` 造成多轮纠偏空转；聊天模式下 `request_work_mode` 工具描述明确说明只读检索类 Skill 已直接开放、无需申请升级工作模式，防止普通法条问答误触发“等待你的补充”；在 `work` 模式下当已激活技能（如 `csl-law-paper-generator`）通过 `supersedes` 覆盖某只读研究技能时，直接返回轻量 `superseded` 回执而非再次把整份旧技能正文塞入上下文。
+
+### Requirement C21: 三协议统一严格 Append-Only 缓存前缀、锁定工具表与缓存遥测
+- **WHEN** `Harness` 执行多轮 Run（涵盖 `deepseek_chat_completions`、`openai_responses`、`anthropic_messages`）
+- **THEN** `available_tools` 在第 1 轮调用模型前即一次性锁定（存在 `material_catalog` 时首轮即声明 `read_material`/`search_material`），运行中途严禁通过追加材料工具或剔除收敛/重复工具修改发送给模型的 `tools` 列表；工具收敛与限流由执行层 `exhausted_tools` 拦截，交付门禁按 `available_tools - exhausted_tools` 判定，确保跨轮 `tools` 序列逐字节不变；未发生压缩或阻塞的常规轮次严格保持 **Append-Only 前缀单调性**（上一轮完整消息序列必须为下一轮的逐字节严格前缀，不再每轮删除并重写易变的 `task-state`、`context-inventory` 或 `active-skill-state` 尾部块）；`work` 模式已挂载至 `inputs/*.md` 的绑定材料不再引导重复调用 `read_material` 全文重读。
+- **WHEN** `OpenAIResponsesModel` 组装请求或处理流式错误
+- **THEN** 请求必带绑定会话或运行 ID 的稳定 `prompt_cache_key`（长度 ≤ 64 字符，同会话/运行跨轮保持不变）；错误码包含 `overload`（如 `server_is_overloaded`）时归类为可重试的 `model_unavailable`。
+- **WHEN** `AnthropicMessagesModel` 组装请求或解析 SSE `message_delta`
+- **THEN** 在 `tools` 末项、`system` 末块以及尾部动态状态（若存在）之前的最后一条稳定非思考消息块上设置显式 `cache_control: {"type": "ephemeral"}` 断点，严禁把断点打在易变尾部块上；`_prefix_fingerprint` 计算忽略 `cache_control` 元数据以保持签名思考块校验准确；`message_delta` 合并 `usage` 时不得用 `0` 覆盖 `message_start` 中已返回的非零 `cache_read_input_tokens` / `cache_creation_input_tokens` / `input_tokens`。
+- **WHEN** 任一模型适配器收到上游 `usage` 字段
+- **THEN** 归一化提取 `input_tokens`、`cached_tokens`、`cache_creation_tokens`、`uncached_input_tokens`、`output_tokens`、`total_tokens` 与 `cache_hit_ratio`，写入 `RunEvent.diagnostics["usage"]` 并记录结构化 `model_usage` 日志。

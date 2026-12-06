@@ -94,6 +94,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
     ...(taskContext.caseId ? { case_id: taskContext.caseId } : {}),
   }), [taskContext.caseId, taskContext.skillId]);
   const controllers = useRef<Record<string, AbortController>>({});
+  const streamConversations = useRef<Record<string, string>>({});
   const sequences = useRef<Record<string, number>>({});
   const submitLock = useRef(false);
   const creation = useRef<Promise<string>>();
@@ -361,16 +362,37 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
         }));
       }
     } finally {
-      if (controllers.current[runId] === controller) delete controllers.current[runId];
+      if (controllers.current[runId] === controller) {
+        delete controllers.current[runId];
+        delete streamConversations.current[runId];
+      }
     }
   }, [api, applyRun, client, scope, update, report]);
 
   const observe = useCallback((conversationId: string, runId: string) => {
+    for (const [existingRunId, existingController] of Object.entries(controllers.current)) {
+      if (existingRunId !== runId && streamConversations.current[existingRunId] !== conversationId) {
+        existingController.abort();
+        delete controllers.current[existingRunId];
+        delete streamConversations.current[existingRunId];
+      }
+    }
     if (controllers.current[runId]) return;
     const controller = new AbortController();
     controllers.current[runId] = controller;
+    streamConversations.current[runId] = conversationId;
     void follow(conversationId, runId, controller);
   }, [follow]);
+
+  useEffect(() => {
+    for (const [existingRunId, existingController] of Object.entries(controllers.current)) {
+      if (streamConversations.current[existingRunId] !== id) {
+        existingController.abort();
+        delete controllers.current[existingRunId];
+        delete streamConversations.current[existingRunId];
+      }
+    }
+  }, [id]);
 
   useConversationRuntimeSync({
     id, api, turn, detailData: detail.data, cards, setCards, setNotice,

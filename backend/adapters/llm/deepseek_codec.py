@@ -17,6 +17,17 @@ from backend.contracts.modules.loop import (
 from backend.contracts.schemas.core import ModuleRequest, PortError
 
 
+DYNAMIC_TAIL_MESSAGE_NAMES = frozenset(
+    {
+        "task_state",
+        "context_inventory",
+        "task_continuation_state",
+        "run_continuation_guidance",
+        "active_skill_state",
+    }
+)
+
+
 def infer_run_mode(request: ModuleRequest[ReasoningInput]) -> str | None:
     ctx = request.context if isinstance(request.context, dict) else {}
     if isinstance(ctx.get("mode"), str):
@@ -68,6 +79,7 @@ def build_messages(model, request: ModuleRequest[ReasoningInput]) -> list[dict]:
     used_provider_ids: set[str] = set()
     image_messages = []
     user_responses = []
+    task_state_messages = []
     continuation_messages = []
     inventory_messages = []
     protocol = getattr(model, "_continuations", {}).get(request.run_id, {})
@@ -184,6 +196,18 @@ def build_messages(model, request: ModuleRequest[ReasoningInput]) -> list[dict]:
                 )
         elif item.type == "message":
             body = dict(item.body)
+            if item.kind == "task.state" and item.source == "memory":
+                task_state_messages.append(
+                    {
+                        "role": "user",
+                        "name": "task_state",
+                        "content": json.dumps(
+                            {**body, "source": item.source, "kind": item.kind, "status": item.status},
+                            ensure_ascii=False,
+                        ),
+                    }
+                )
+                continue
             if item.id == "context-inventory" and item.source == "harness":
                 inventory_messages.append({"role": "user", "name": "context_inventory", "content": json.dumps(body, ensure_ascii=False)})
                 continue
@@ -284,7 +308,7 @@ def build_messages(model, request: ModuleRequest[ReasoningInput]) -> list[dict]:
     # exchanges remain protocol-complete before appended attributed images.
     # Keep dynamic per-round harness/runtime state at the tail so the entire
     # system + history + material + tool exchange prefix remains byte-identical for prompt caching.
-    return messages + image_messages + user_responses + inventory_messages + continuation_messages
+    return messages + image_messages + user_responses + task_state_messages + inventory_messages + continuation_messages
 
 def build_control_tools(model, purpose: str) -> list[ToolSpec]:
     if purpose != "main" and not model._explicit(purpose):

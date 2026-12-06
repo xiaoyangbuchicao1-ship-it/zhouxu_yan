@@ -24,9 +24,9 @@ from backend.domains.agent.context_recovery import compaction_succeeded
 from backend.domains.agent.control import RunControl, StopRequested
 from backend.domains.agent.helpers import (
     EXTERNAL_RESEARCH_TOOLS, Halt, REQUEST_WORK_MODE_TOOL, apply_memory_view, build_execution_state,
-    build_loop_candidates, make_not_executed_result, merge_active_skill_receipt, mode_upgrade_request_spec,
-    rebuild_active_skills, recover_pending_writes, resolve_module_timeout, restore_loop_guard,
-    should_converge_to_writing, step_title,
+    build_loop_candidates, make_not_executed_result, maybe_superseded_skill_result, merge_active_skill_receipt,
+    mode_upgrade_request_spec, rebuild_active_skills, recover_pending_writes, resolve_convergence_context_tokens,
+    resolve_module_timeout, restore_loop_guard, should_converge_to_writing, step_title,
 )
 from backend.domains.agent.policies.delivery_gate import delivery_tool_gaps, missing_paper_artifacts
 from backend.domains.agent.policies.loop_guard import LoopGuard
@@ -298,9 +298,13 @@ class Harness:
             if self.material_tool:
                 registered_specs[self.material_tool.spec.name] = self.material_tool.spec
                 mode_allowed_names.add(self.material_tool.spec.name)
+                if self.material_catalog and not any(x.name == self.material_tool.spec.name for x in available_tools):
+                    available_tools.append(self.material_tool.spec)
             if self.material_search_tool:
                 registered_specs[self.material_search_tool.spec.name] = self.material_search_tool.spec
                 mode_allowed_names.add(self.material_search_tool.spec.name)
+                if self.material_catalog and not any(x.name == self.material_search_tool.spec.name for x in available_tools):
+                    available_tools.append(self.material_search_tool.spec)
 
             if self.material_catalog:
                 for raw in retained_results:
@@ -333,18 +337,23 @@ class Harness:
                 remember=remember,
             )
 
-            finalizing, length_recoveries = False, 0
+            finalizing, length_recoveries, last_context_tokens = False, 0, 0
             exhausted_tools: set[str] = set()
             active_max_rounds = self.settings.runtime.work_max_rounds if value.mode == "work" else self.settings.runtime.max_rounds
             convergence_triggered = False
             for round_index in range(active_max_rounds):
                 display_round = prior_rounds + round_index + 1
+                actual_in = getattr(self.model_context, "last_input_tokens", None)
                 if not convergence_triggered and should_converge_to_writing(
-                    mode=value.mode, round_index=round_index, max_rounds=active_max_rounds, active_skills=active_skills, tool_counts=tool_counts
+                    mode=value.mode,
+                    round_index=round_index,
+                    max_rounds=active_max_rounds,
+                    active_skills=active_skills,
+                    tool_counts=tool_counts,
+                    context_tokens=resolve_convergence_context_tokens(actual_in(run_id) if callable(actual_in) else 0, last_context_tokens),
                 ):
                     closing = EXTERNAL_RESEARCH_TOOLS & {t.name for t in available_tools}
                     exhausted_tools.update(closing)
-                    available_tools = [t for t in available_tools if t.name not in exhausted_tools]
                     convergence_triggered = True
                     await remember(
                         "reflection",
@@ -361,11 +370,6 @@ class Harness:
                 perceived = None
                 for attempt in range(self.settings.context_policy.max_compactions + 2):
                     perceived = await invoke("perception", PerceptionInput(current=value, memory=memory, candidates=loop_candidates, required_candidate_ids=loop_required, tools=available_tools))
-                    if self.material_catalog and self.material_catalog.runs.get(run_id):
-                        missing_tools = [t.spec for t in (self.material_tool, self.material_search_tool) if t and t.spec.name not in exhausted_tools and not any(x.name == t.spec.name for x in available_tools)]
-                        if missing_tools:
-                            available_tools.extend(missing_tools)
-                            continue
                     if not perceived.needs_compaction and not (compaction_requested and attempt == 0):
                         break
                     if self.context_recovery is None:
@@ -385,13 +389,15 @@ class Harness:
                         context_compaction_count += 1
                     compaction_requested = False
 
+                if perceived is not None:
+                    last_context_tokens = int(getattr(getattr(perceived, "assembly", None), "used_tokens", 0) or 0)
                 is_final_round = finalizing or (round_index > 0 and round_index == active_max_rounds - 1)
                 projector.emit("model_processing" if display_round == 1 else "synthesizing", "理解问题并规划步骤" if display_round == 1 else "分析已查依据并推进交付", round_no=display_round)
                 try:
                     proposal = await invoke(
                         "reasoning",
                         ReasoningInput(perceived=perceived, tools=available_tools, delivered_prefix=delivered_prefix(), purpose="finalization" if is_final_round else "main"),
-                        context={"mode": value.mode},
+                        context={"mode": value.mode, "conversation_id": conversation_id or session_id},
                         emit_progress=False,
                     )
                 except Halt as exc:
@@ -437,8 +443,11 @@ class Harness:
                         blocked = name in exhausted_tools or loop_guard.is_repeated_request(req, reuse_identical=reuse, limit=self.settings.context_policy.repeated_tool_limit)
                         stage = action_stage(name)
                         projector.emit(stage, action_label(name, req.arguments), round_no=display_round)
+                        superseded_res = maybe_superseded_skill_result(req, active_skills, mode=value.mode or "chat")
                         if name in registered_specs and name not in mode_allowed_names:
                             res = make_not_executed_result(self.settings, req, "tool_not_available_in_mode")
+                        elif superseded_res is not None:
+                            res = superseded_res
                         elif blocked:
                             res = make_not_executed_result(self.settings, req, "tool_repeated")
                         else:
@@ -475,7 +484,6 @@ class Harness:
                         stalled_ro = {r.tool_name for r in proposal.action_requests if r.action_id in repeated_ids and registered_specs.get(r.tool_name) and registered_specs[r.tool_name].read_only}
                         if value.mode == "work" and stalled_ro and any(not t.read_only for t in available_tools):
                             exhausted_tools.update(stalled_ro)
-                            available_tools = [t for t in available_tools if t.name not in exhausted_tools]
                             stagnant_rounds = 0
                             await remember("reflection", {"exhausted_tools": sorted(stalled_ro)}, "只读检索工具已收口。请立即基于已核实的法规、案例、文献与 inputs/ 原稿，调用 write 撰写或追加 .typ 源稿并调用 paper_compile 编译生成 PDF 与 Word。", retention="run")
                         else:
@@ -491,7 +499,7 @@ class Harness:
                 if review.decision == "complete":
                     if proposal.kind != "answer" or not (proposal.answer or "").strip():
                         raise Halt("failed", self.settings.error("invalid_completion"))
-                    gaps = delivery_tool_gaps(selected_skill_id, active_skills, retained_results, available_tools={t.name for t in available_tools}) if value.mode == "work" else []
+                    gaps = delivery_tool_gaps(selected_skill_id, active_skills, retained_results, available_tools={t.name for t in available_tools if t.name not in exhausted_tools}) if value.mode == "work" else []
                     missing_files = missing_paper_artifacts(active_skills, current_artifacts(True)) if value.mode == "work" and not gaps else []
                     if gaps or missing_files:
                         gate_retries = max(self.settings.runtime.max_retries, 2)

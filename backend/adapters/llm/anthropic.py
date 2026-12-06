@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from backend.adapters.llm.decision import DeliveryText
 from backend.adapters.llm.deepseek import _upstream_message, is_quota_or_balance_error
-from backend.adapters.llm.deepseek_codec import infer_run_mode
+from backend.adapters.llm.deepseek_codec import DYNAMIC_TAIL_MESSAGE_NAMES, infer_run_mode
 from backend.adapters.llm.protocols import NativeProtocolModel
 from backend.contracts.schemas.core import PortError
 
@@ -17,8 +17,23 @@ _PREFIX_MARK = "zhouxu_prefix"
 _THINKING_BLOCKS = {"thinking", "redacted_thinking"}
 
 
+_EPHEMERAL_CACHE = {"type": "ephemeral"}
+
+
+def _strip_cache_control(value):
+    if isinstance(value, dict):
+        return {k: _strip_cache_control(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [_strip_cache_control(item) for item in value]
+    return value
+
+
 def _prefix_fingerprint(system, tools, messages) -> str:
-    raw = json.dumps({"system": system, "tools": tools, "messages": messages}, ensure_ascii=False, sort_keys=True)
+    raw = json.dumps(
+        {"system": _strip_cache_control(system), "tools": _strip_cache_control(tools), "messages": _strip_cache_control(messages)},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -57,8 +72,10 @@ class AnthropicMessagesModel(NativeProtocolModel):
     def _anthropic_messages(self, request):
         system = []
         messages = []
+        last_stable_pos: tuple[int, int] | None = None
         for message in self._messages(request):
             role = message["role"]
+            is_dynamic_tail = message.get("name") in DYNAMIC_TAIL_MESSAGE_NAMES
             control_results = []
             if role == "system":
                 system.extend(self._content_blocks(message["content"]))
@@ -88,16 +105,25 @@ class AnthropicMessagesModel(NativeProtocolModel):
                 continue
             # Native Messages expects tool results together in the next user turn.
             if messages and messages[-1]["role"] == role:
+                start_idx = len(messages[-1]["content"])
                 messages[-1]["content"].extend(blocks)
             else:
+                start_idx = 0
                 messages.append({"role": role, "content": blocks})
+            if not is_dynamic_tail:
+                msg_idx = len(messages) - 1
+                for offset, block in enumerate(blocks):
+                    if block.get("type") not in _THINKING_BLOCKS and block.get("type") != _PREFIX_MARK:
+                        last_stable_pos = (msg_idx, start_idx + offset)
             if control_results:
                 messages.append({"role": "user", "content": control_results})
-        return system, messages
+                if not is_dynamic_tail:
+                    last_stable_pos = (len(messages) - 1, len(control_results) - 1)
+        return system, messages, last_stable_pos
 
     def _payload(self, request):
         cfg = self.settings.model
-        system, messages = self._anthropic_messages(request)
+        system, messages, last_stable_pos = self._anthropic_messages(request)
         packet = {
             "model": cfg.name,
             "system": system,
@@ -115,10 +141,26 @@ class AnthropicMessagesModel(NativeProtocolModel):
             marks = [b for b in message["content"] if b.get("type") == _PREFIX_MARK]
             if not marks:
                 continue
-            message["content"] = [b for b in message["content"] if b.get("type") != _PREFIX_MARK]
+            kept = [b for b in message["content"] if b.get("type") != _PREFIX_MARK]
             if marks[0]["sha"] != _prefix_fingerprint(system, packet.get("tools"), messages[:index]):
-                message["content"] = [b for b in message["content"] if b.get("type") not in _THINKING_BLOCKS]
+                kept = [b for b in kept if b.get("type") not in _THINKING_BLOCKS]
+            message["content"] = kept
+            if last_stable_pos is not None and last_stable_pos[0] == index:
+                stable_indices = [i for i, b in enumerate(kept) if b.get("type") not in _THINKING_BLOCKS]
+                last_stable_pos = (index, stable_indices[-1]) if stable_indices else None
         self._sent_prefix[(request.run_id, request.call_id)] = _prefix_fingerprint(system, packet.get("tools"), messages)
+        # Explicit prompt-caching breakpoints in strict tools -> system -> messages order,
+        # placed strictly BEFORE the per-round dynamic tail so cache hits stay high.
+        if packet.get("tools"):
+            packet["tools"][-1]["cache_control"] = dict(_EPHEMERAL_CACHE)
+        if system:
+            system[-1]["cache_control"] = dict(_EPHEMERAL_CACHE)
+        if last_stable_pos is not None:
+            msg_idx, blk_idx = last_stable_pos
+            if 0 <= msg_idx < len(messages) and 0 <= blk_idx < len(messages[msg_idx]["content"]):
+                target_block = messages[msg_idx]["content"][blk_idx]
+                if target_block.get("type") not in _THINKING_BLOCKS:
+                    target_block["cache_control"] = dict(_EPHEMERAL_CACHE)
         if cfg.relay_thinking_style not in {"adaptive", "effort_only"}:
             raise ValueError("anthropic_thinking_style_invalid")
         if cfg.thinking_enabled or cfg.relay_thinking_style == "effort_only":
@@ -242,7 +284,9 @@ class AnthropicMessagesModel(NativeProtocolModel):
                     raise ValueError("anthropic_tool_input_missing")
         elif kind == "message_delta":
             state["stop_reason"] = event["delta"].get("stop_reason")
-            state["usage"].update(event.get("usage", {}))
+            for k, v in (event.get("usage") or {}).items():
+                if v or k not in state["usage"]:
+                    state["usage"][k] = v
         elif kind == "message_stop":
             state["stopped"] = True
         elif kind != "ping":

@@ -196,11 +196,16 @@ def merge_active_skill_receipt(active_skills: list[dict], res: ActionResult, *, 
 
 
 def apply_memory_view(memory, compacted_ids: set[str], work: TaskState):
-    """按已提交压缩覆盖集与当前任务状态即时裁剪工作记忆视图。"""
+    """按已提交压缩覆盖集与当前任务状态即时裁剪工作记忆视图。
+
+    常规未压缩轮次中，全部工具调用与结果已原样保留在 append-only 对话前缀中，
+    不再每轮注入并删除易变 task_state 以保持跨协议 Prompt Cache 严格前缀单调性。
+    """
     memory.records = [r for r in memory.records if r.record_id not in compacted_ids]
     memory.items = memory.records
     memory.required_item_ids = [i for i in memory.required_item_ids if i not in compacted_ids]
-    memory.task_state = work if work.steps or work.blockers or work.goal else None
+    has_work_state = bool(work.steps or work.blockers or work.goal)
+    memory.task_state = work if (has_work_state and (compacted_ids or work.blockers)) else None
     return memory
 
 
@@ -212,7 +217,16 @@ def build_loop_candidates(
     active_skills: list[dict],
 ) -> tuple[list[ContextItem], list[str]]:
     """构造单轮感知的宿主注入候选与必选 ID 清单。"""
-    loop_candidates = list(material_candidates)
+    staged_ids = {item.get("material_id") for item in staged_inputs if isinstance(item, dict) and item.get("material_id")}
+    loop_candidates = []
+    for candidate in material_candidates:
+        if staged_ids and getattr(candidate, "type", None) == "resource" and isinstance(getattr(candidate, "body", None), dict) and candidate.body.get("material_id") in staged_ids:
+            trimmed = candidate.model_copy(deep=True)
+            trimmed.body = {k: v for k, v in trimmed.body.items() if k not in {"units", "coverage"}}
+            trimmed.body["read_hint"] = "全文已挂载至工作区 inputs/*.md，请直接用 read 读取，勿重复调用 read_material。"
+            loop_candidates.append(trimmed)
+        else:
+            loop_candidates.append(candidate)
     loop_required = list(required_material_ids)
     if staged_inputs:
         loop_candidates.append(
@@ -224,7 +238,7 @@ def build_loop_candidates(
                 kind="workspace.inputs",
                 body={
                     "inputs": staged_inputs,
-                    "instruction": "绑定材料原件与全文 Markdown 已只读挂载到工作区 inputs/。请先用 read 读取 inputs/*.md 全文提取原稿信息，禁止对 inputs/ 写改或反复向用户追问原稿已有字段。",
+                    "instruction": "绑定材料原件与全文 Markdown 已只读挂载到工作区 inputs/。请先用 read 读取 inputs/*.md 全文提取原稿信息，禁止对 inputs/ 写改、禁止重复调用 read_material 重读同名材料，也禁止反复向用户追问原稿已有字段。",
                 },
             )
         )
@@ -241,19 +255,14 @@ def build_loop_candidates(
             )
         )
         loop_required.append("run-continuation-guidance")
-    if active_skills:
-        loop_candidates.append(
-            ContextItem(
-                id="active-skill-state",
-                type="message",
-                source="harness",
-                role="user",
-                kind="skill.activation",
-                body={"skills": active_skills},
-            )
-        )
-        loop_required.append("active-skill-state")
     return loop_candidates, loop_required
+
+
+def resolve_convergence_context_tokens(last_input_tokens: int, estimated_utf8_tokens: int) -> int:
+    """优先使用上游实测 input_tokens；缺失时按 UTF-8 字节约 3:1 折算，避免中文 3 字节高估误触发收敛。"""
+    if int(last_input_tokens or 0) > 0:
+        return int(last_input_tokens)
+    return max(0, int(estimated_utf8_tokens or 0) // 3)
 
 
 def should_converge_to_writing(
@@ -263,13 +272,16 @@ def should_converge_to_writing(
     max_rounds: int,
     active_skills: list[dict],
     tool_counts: dict[str, int],
+    context_tokens: int = 0,
 ) -> bool:
     """判断工作模式是否应关闭外部检索并收敛至撰稿与编译交付阶段。"""
     if mode != "work" or tool_counts.get("paper_compile", 0) > 0:
         return False
     has_paper_skill = any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills)
-    if has_paper_skill and round_index >= 22 and tool_counts.get("write", 0) == 0:
-        return True
+    if has_paper_skill and tool_counts.get("write", 0) == 0:
+        ext_calls = sum(tool_counts.get(t, 0) for t in EXTERNAL_RESEARCH_TOOLS)
+        if round_index >= 14 or ext_calls >= 20 or (context_tokens >= 110_000 and ext_calls >= 4):
+            return True
     return round_index >= max(1, max_rounds - 15)
 
 
@@ -281,6 +293,28 @@ def make_not_executed_result(settings, req: ActionRequest, error_code: str) -> A
         outcome="error",
         error=err,
         result={"status": "not_executed", "message": err.message},
+    )
+
+
+def maybe_superseded_skill_result(req: ActionRequest, active_skills: list[dict], *, mode: str) -> ActionResult | None:
+    if req.tool_name != "read_skill" or not isinstance(req.arguments, dict):
+        return None
+    from backend.domains.agent.policies.skill_resolver import superseded_by_active
+
+    target_sid = str(req.arguments.get("skill_id") or req.arguments.get("name") or "").strip()
+    superseded_by = superseded_by_active(target_sid, active_skills, mode=mode)
+    if not superseded_by:
+        return None
+    return ActionResult(
+        tool_name=req.tool_name,
+        action_id=req.action_id,
+        outcome="ok",
+        result={
+            "status": "superseded",
+            "skill_id": target_sid,
+            "superseded_by": superseded_by,
+            "message": f"当前已激活更完整的写作技能 {superseded_by}，无需再读取被替代的只读技能 {target_sid}；请直接按 {superseded_by} 推进检索与写作交付。",
+        },
     )
 
 

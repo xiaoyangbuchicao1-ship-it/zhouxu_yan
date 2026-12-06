@@ -228,6 +228,10 @@ class RoutedModel:
     ):
         return self._adapter_for(run_id).estimate_context(items, tools, run_id=run_id)
 
+    def last_input_tokens(self, run_id: str) -> int:
+        fn = getattr(self._adapter_for(run_id), "last_input_tokens", None)
+        return int(fn(run_id) or 0) if callable(fn) else 0
+
     def supports_images(self) -> bool:
         return self._current().supports_images()
 
