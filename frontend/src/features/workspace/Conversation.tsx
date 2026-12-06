@@ -127,7 +127,6 @@ export default function Conversation({
 
   const turn = ws.turn?.conversationId === id ? ws.turn : null;
   const receiving = turn?.status === "running";
-  const continuationMode = Boolean(turn && (turn.status === "paused" || (turn.status === "failed" && turn.recovery.can_continue)));
   const empty = !detail?.messages.length && !turn;
   const uploading = ws.uploadBusy;
   const projectList = ws.projects.data?.projects || [];
@@ -292,7 +291,6 @@ export default function Conversation({
                         card={cardsByRun.get(message.run_id)}
                         onAnswerInputRequest={(choice) => ws.answerInputRequest(choice, message.run_id || undefined)}
                         onNotice={ws.setNotice}
-                        onContinue={() => void ws.continueRun(message.run_id || undefined)}
                         uploading={uploading}
                         onRetry={() => void ws.retryTurn(message.run_id || undefined)}
                         onOpenSources={(sourceId) => openSources(message.run_id ?? undefined, sourceId)}
@@ -324,7 +322,6 @@ export default function Conversation({
         fileInput={fileInput}
         turn={turn}
         receiving={receiving}
-        continuationMode={continuationMode}
         commands={commands}
         activeSkill={activeSkill}
         activeProject={activeProject}

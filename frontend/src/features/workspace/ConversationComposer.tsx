@@ -1,5 +1,5 @@
 import { useState, type MutableRefObject, type RefObject } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, FileText, Folder, Library, Paperclip, Sparkles, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, FileText, Folder, Library, Paperclip, Sparkles, Square, X } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import type { UserPromptCommand } from "../../shared/api/account-settings-api";
 import { skillDisplayName } from "../../shared/lib/skill-catalog";
@@ -27,7 +27,6 @@ export function ConversationComposer({
   fileInput,
   turn,
   receiving,
-  continuationMode,
   commands,
   activeSkill,
   activeProject,
@@ -45,7 +44,6 @@ export function ConversationComposer({
   fileInput: RefObject<HTMLInputElement>;
   turn: PendingTurn | null;
   receiving: boolean;
-  continuationMode: boolean;
   commands: UserPromptCommand[];
   activeSkill: MaritimeSkill | null;
   activeProject: Project | null;
@@ -106,16 +104,6 @@ export function ConversationComposer({
                 <span className="ws-queued-text" title={card.question}>{card.question}</span>
                 {card.materials.length > 0 && <span className="ws-queued-meta">已附 {card.materials.length} 份资料</span>}
               </div>
-              {turn?.status === "running" && (
-                <button
-                  type="button"
-                  className="ws-queued-guide"
-                  onClick={() => void ws.steerQueued(card.runId)}
-                  aria-label={`引导当前任务处理：${card.question}`}
-                >
-                  引导 <ArrowUpRight size={14} aria-hidden="true" />
-                </button>
-              )}
             </motion.div>
           ))}
         </AnimatePresence>
@@ -237,13 +225,11 @@ export function ConversationComposer({
               ws.setDraft(e.target.value);
             }}
             placeholder={
-              continuationMode
-                ? "补充继续要求（将接着当前任务处理）"
-                : activeSkill
-                  ? `结合「${skillDisplayName(activeSkill)}」描述问题或粘贴材料…`
-                  : ws.conversationMode === "work"
-                    ? "描述要完成的工作和希望得到的文件，输入 / 调用指令。"
-                    : "描述问题或粘贴材料，输入 / 调用指令。"
+              activeSkill
+                ? `结合「${skillDisplayName(activeSkill)}」描述问题或粘贴材料…`
+                : ws.conversationMode === "work"
+                  ? "描述要完成的工作和希望得到的文件，输入 / 调用指令。"
+                  : "描述问题或粘贴材料，输入 / 调用指令。"
             }
             rows={2}
             maxLength={50000}
@@ -276,8 +262,8 @@ export function ConversationComposer({
               {selectedModel && <ThinkingModeSelect value={ws.thinkingMode} modes={selectedModel.thinking_modes} onChange={ws.setThinkingMode} />}
             </div>
             {receiving && (
-              <button type="button" className="ws-stop" aria-label="暂停回答" onClick={ws.pause} title="暂停当前运行并保存检查点">
-                <Square size={13} /> 暂停
+              <button type="button" className="ws-stop" aria-label="停止回答" onClick={ws.cancel} title="停止当前生成">
+                <Square size={13} /> 停止
               </button>
             )}
             <button className="ws-send" type="submit" aria-label="发送问题" disabled={!ws.draft.trim() || uploading || ws.turn?.state === "pausing"}>

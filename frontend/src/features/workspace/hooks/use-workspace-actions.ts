@@ -103,13 +103,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
       const conversationId = await ensureConversation(conversationTitleText(question));
       const sent = [...draftMaterials];
       let run: RunEnvelope;
-      const canContinueWithGuidance =
-        mode === "queue" && turn?.runId && (turn.status === "paused" || (turn.status === "failed" && turn.recovery.can_continue));
-      if (canContinueWithGuidance) {
-        controllers.current[turn.runId!]?.abort();
-        delete controllers.current[turn.runId!];
-        run = (await api.continueRun(turn.runId!, conversationId, question, sent.map((m) => m.id))).run;
-      } else if (mode === "steer" && turn?.runId && turn.status === "running") {
+      if (mode === "steer" && turn?.runId && turn.status === "running") {
         run = (await api.steer(turn.runId, conversationId, question, [], sent.map((m) => m.id), taskFacts)).run;
         controllers.current[run.run_id]?.abort();
         delete controllers.current[run.run_id];
@@ -138,50 +132,6 @@ export function useWorkspaceActions(deps: ActionDeps) {
       if (id) void nameConversation(conversationId, detailFirstQuestion || turn?.question || question).catch(report);
       void client.invalidateQueries({ queryKey: [...scope, "chat", conversationId] });
       void client.invalidateQueries({ queryKey: [...scope, "history"] });
-    } catch (e) {
-      report(e);
-    } finally {
-      submitLock.current = false;
-    }
-  }
-
-  async function steerQueued(runId?: string) {
-    if (!id || !runId || submitLock.current) return;
-    const queued = currentCards.find((card) => card.runId === runId && card.status === "queued");
-    const active = currentCards.find((card) => card.status === "running" && card.runId);
-    if (!queued || !active?.runId) return;
-    submitLock.current = true;
-    try {
-      const cancelled = (await api.cancel(queued.runId, id)).run;
-      controllers.current[queued.runId]?.abort();
-      delete controllers.current[queued.runId];
-      await applyRun(id, cancelled, queued.materials);
-      let steered: RunEnvelope;
-      try {
-        steered = (await api.steer(active.runId, id, queued.question, [], queued.materials.map((m) => m.id), taskFacts)).run;
-      } catch (error) {
-        setDrafts((current) => ({ ...current, [id]: [queued.question, current[id]].filter(Boolean).join("\n\n") }));
-        setAttachments((current) => ({
-          ...current,
-          [id]: [...new Map([...(current[id] || []), ...queued.materials].map((m) => [m.id, m])).values()],
-        }));
-        throw error;
-      }
-      controllers.current[active.runId]?.abort();
-      delete controllers.current[active.runId];
-      await applyRun(id, steered, queued.materials);
-      observe(id, steered.run_id);
-      setSuppressedRunIds((current) => {
-        const next = current.includes(queued.runId!) ? current : [...current, queued.runId!];
-        try { sessionStorage.setItem(suppressedRunsKey, JSON.stringify(next)); } catch { /* memory state remains usable. */ }
-        return next;
-      });
-      setCards((current) => {
-        const next = { ...current };
-        delete next[queued.runId!];
-        return next;
-      });
-      await refresh();
     } catch (e) {
       report(e);
     } finally {
@@ -233,34 +183,6 @@ export function useWorkspaceActions(deps: ActionDeps) {
       await applyRun(id, run);
       sequences.current[run.run_id] = run.last_sequence || 0;
       if (!TERMINAL_RUN_STATUSES.has(run.status)) observe(id, run.run_id);
-    }
-  }
-
-  async function continueRun(runId = turn?.runId, guidance?: string) {
-    if (!id || !runId || submitLock.current) return;
-    if (preparing || uploads.some((u) => u.conversationId === id && !u.error)) {
-      setNotice("附件仍在上传，请等待上传完成后继续。");
-      return;
-    }
-    submitLock.current = true;
-    setNotice("");
-    try {
-      const typedGuidance = guidance !== undefined ? guidance.trim() : draft.trim();
-      const sent = [...draftMaterials];
-      const attached = typedGuidance || sent.length > 0 ? sent.map((m) => m.id) : [];
-      controllers.current[runId]?.abort();
-      delete controllers.current[runId];
-      const { run } = await api.continueRun(runId, id, typedGuidance || undefined, attached);
-      if (typedGuidance || sent.length > 0) consumeDraft(id, draft.trim(), sent);
-      await applyRun(id, run, sent.length > 0 ? sent : undefined);
-      sequences.current[runId] = run.last_sequence || 0;
-      observe(id, runId);
-      void client.invalidateQueries({ queryKey: [...scope, "chat", id] });
-      void client.invalidateQueries({ queryKey: [...scope, "history"] });
-    } catch (e) {
-      report(e);
-    } finally {
-      submitLock.current = false;
     }
   }
 
@@ -369,7 +291,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
   }, [api, id]);
 
   return {
-    send, steerQueued, uploadOne, uploadFiles, stageMaterial, removeDraftMaterial,
-    reloadTurn, continueRun, answerInputRequest, retryTurn, control, deleteConversation, downloadArtifact,
+    send, uploadOne, uploadFiles, stageMaterial, removeDraftMaterial,
+    reloadTurn, answerInputRequest, retryTurn, control, deleteConversation, downloadArtifact,
   };
 }

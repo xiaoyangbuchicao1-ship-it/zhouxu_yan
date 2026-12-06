@@ -402,8 +402,7 @@ function Desk({ session }: { session: AuthSession }) {
         <CommandPalette
           open={paletteOpen} onOpenChange={setPaletteOpen}
           conversations={ws.history.data?.conversations ?? []} projects={ws.projects.data?.projects ?? []}
-          commands={commands} canPause={ws.turn?.status === "running"}
-          canContinue={Boolean(ws.turn && (ws.turn.status === "paused" || (ws.turn.status === "failed" && ws.turn.recovery.can_continue)))}
+          commands={commands} canStop={ws.turn?.status === "running"}
           onNewChat={() => navigate("/workspace")}
           onSelectConversation={(conversationId) => navigate(`/workspace/chat/${conversationId}`)}
           onStartInProject={(projectId) => { void startInProject(projectId); }}
@@ -414,8 +413,7 @@ function Desk({ session }: { session: AuthSession }) {
           }}
           onNavigateOffice={(path) => navigate(path)}
           onOpenUserCenter={openUserCenter}
-          onPauseRun={() => void ws.pause()}
-          onContinueRun={() => void ws.continueRun()}
+          onStopRun={() => void ws.cancel()}
         />
         <AnimatePresence>
           {ws.notice && (

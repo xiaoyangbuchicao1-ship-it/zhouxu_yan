@@ -108,3 +108,17 @@ test("输入框与资料面板去掉多余说明文案", () => {
   const panel = read("features/workspace/MaterialsPanel.tsx");
   for (const text of ["仅属于这段对话", "尚未发送的附件可在输入区移除", "供整段对话持续依据", "可随时取消关联"]) assert.ok(!panel.includes(text), text);
 });
+
+test("取消继续处理与排队引导打断，续聊直接发起新回合", () => {
+  const read = (rel: string) => fs.readFileSync(path.join(FRONTEND_DIR, "src", rel), "utf-8");
+  const actions = read("features/workspace/hooks/use-workspace-actions.ts");
+  assert.ok(!actions.includes("canContinueWithGuidance"));
+  const answer = read("features/workspace/ConversationAnswer.tsx");
+  assert.ok(!answer.includes("onContinue"));
+  assert.ok(!answer.includes(">继续处理<"));
+  const composer = read("features/workspace/ConversationComposer.tsx");
+  assert.ok(!composer.includes("补充继续要求"));
+  assert.ok(!composer.includes("steerQueued"));
+  const palette = read("features/workspace/CommandPalette.tsx");
+  assert.ok(!palette.includes("继续处理当前任务"));
+});

@@ -327,6 +327,68 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
             release.set()
             await coordinator.shutdown()
 
+    async def test_continue_run_clears_stale_steer_and_avoids_delivered_stage_duplication(self):
+        from backend.contracts.modules.loop import RunInput, RunResult
+        from backend.domains.agent.executor import HarnessRunExecutor
+        from backend.domains.workspace.coordinator import RunCoordinator
+
+        captured = {}
+
+        class FakeHarness:
+            settings = SimpleNamespace(
+                model=SimpleNamespace(thinking_mode="none"),
+                prompts={"continue_visible": "已展示前文"},
+            )
+            streams = None
+
+            async def run(self, value, control, *, recovery=None, **kwargs):
+                captured["facts"] = dict(value.facts)
+                captured["recovery"] = dict(recovery or {})
+                return RunResult(run_id=kwargs["run_id"], status="succeeded", answer="全新撰写完成", elapsed_seconds=0.01)
+
+        store = None
+        harness = FakeHarness()
+        executor = HarnessRunExecutor(harness)
+        coordinator = RunCoordinator(executor, run_store=store)
+        try:
+            _, created = await coordinator.submit(
+                session_id="conv-c",
+                conversation_id="conv-c",
+                account_id="u1",
+                payload=RunInput(
+                    text="写论文",
+                    mode="work",
+                    facts={"user_answers": {"req-up": "升级工作模式", "steer:old": "先汇报进展然后停下"}},
+                ),
+            )
+            # Wait for initial run completion then pause/fail state simulation via checkpointed run envelope
+            for _ in range(40):
+                cur = await coordinator.run(session_id="conv-c", run_id=created.run_id)
+                if cur.status == "succeeded":
+                    break
+                await __import__("asyncio").sleep(0.01)
+            # Re-test directly against scheduler session envelope with partial_output & paused status
+            async with coordinator.scheduler._lock:
+                s = coordinator.scheduler._require_session("conv-c")
+                r = s.runs[created.run_id]
+                r.status = "paused"
+                r.partial_output = "进展：还没有写，请回复继续。"
+                r.execution_state = {"schema_version": 2, "has_checkpoint": True}
+            captured.clear()
+            await coordinator.continue_run(session_id="conv-c", run_id=created.run_id)
+            for _ in range(40):
+                cur = await coordinator.run(session_id="conv-c", run_id=created.run_id)
+                if cur.status == "succeeded":
+                    break
+                await __import__("asyncio").sleep(0.01)
+            answers = captured["facts"].get("user_answers") or {}
+            self.assertNotIn("steer:old", answers)
+            self.assertEqual(answers.get("req-up"), "升级工作模式")
+            self.assertEqual(captured["recovery"].get("delivered_stages", []), [])
+            self.assertTrue(captured["recovery"].get("continuation_guidance"))
+        finally:
+            await coordinator.shutdown()
+
 
 class StaticContractTests(unittest.TestCase):
     def test_skill_registry_keeps_three_library_preflight(self):

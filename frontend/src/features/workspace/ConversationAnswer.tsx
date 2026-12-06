@@ -171,7 +171,6 @@ export function ConversationAnswer({
   card,
   onAnswerInputRequest,
   onNotice,
-  onContinue,
   uploading = false,
   onRetry,
   onOpenSources,
@@ -186,7 +185,6 @@ export function ConversationAnswer({
   card?: PendingTurn;
   onAnswerInputRequest: (choice: unknown) => Promise<void>;
   onNotice: (message: string) => void;
-  onContinue?: () => void;
   uploading?: boolean;
   onRetry?: () => void;
   onOpenSources: (sourceId?: string) => void;
@@ -257,7 +255,6 @@ export function ConversationAnswer({
         <div className="ws-answer-tools">
           {actions.recovery && (
             <div className="ws-answer-action-group" aria-label="恢复操作">
-              {message.recovery?.can_continue && <button className="ws-primary-button ws-button-compact" disabled={uploading} onClick={onContinue}>继续处理</button>}
               {message.recovery?.can_retry && <button className="ws-secondary-button ws-button-compact" onClick={onRetry}>重新做</button>}
             </div>
           )}

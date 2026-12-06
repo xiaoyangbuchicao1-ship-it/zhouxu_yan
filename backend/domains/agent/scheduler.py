@@ -135,6 +135,7 @@ class InMemoryRunScheduler:
                 raise SchedulerCommandError("run cannot be continued")
             still_stopping = run_id in session.tasks
             prepared = prepare_checkpoint_for_continue(run.execution_state, error_code=run.error.code if run.error else None)
+            prepared["delivered_stages"] = []
             existing_guidance = list(prepared.get("continuation_guidance", []))
             run.status, run.error, run.completed_at = "queued", None, None
             run.restart_requeue_count = 0
@@ -142,12 +143,25 @@ class InMemoryRunScheduler:
             run.continuation_guidance = existing_guidance[-8:]
             if payload is not None:
                 run.payload = payload
-            if guidance and guidance.strip():
-                g = guidance.strip()
-                if not run.continuation_guidance or run.continuation_guidance[-1] != g:
-                    run.continuation_guidance.append(g)
-                    run.continuation_guidance = run.continuation_guidance[-8:]
-                    run.execution_state["continuation_guidance"] = run.continuation_guidance
+            payload_obj = run.payload
+            if isinstance(payload_obj, dict):
+                facts = payload_obj.get("facts")
+                if isinstance(facts, dict) and isinstance(facts.get("user_answers"), dict):
+                    facts["user_answers"] = {k: v for k, v in facts["user_answers"].items() if not str(k).startswith("steer:")}
+            elif hasattr(payload_obj, "facts") and isinstance(payload_obj.facts, dict):
+                answers = payload_obj.facts.get("user_answers")
+                if isinstance(answers, dict):
+                    cleaned_answers = {k: v for k, v in answers.items() if not str(k).startswith("steer:")}
+                    if cleaned_answers != answers:
+                        new_facts = {**payload_obj.facts, "user_answers": cleaned_answers}
+                        run.payload = payload_obj.model_copy(update={"facts": new_facts})
+            g = (guidance or "").strip() or (
+                "用户点击了继续处理：请忽略早先的暂停、汇报或确认请求，不要重复上一次已展示的说明，直接从断点执行未完成步骤并交付最终成果。"
+            )
+            if not run.continuation_guidance or run.continuation_guidance[-1] != g:
+                run.continuation_guidance.append(g)
+                run.continuation_guidance = run.continuation_guidance[-8:]
+                run.execution_state["continuation_guidance"] = run.continuation_guidance
             if run.partial_output:
                 run.execution_state["resume_visible_output"] = run.partial_output
             run.revision += 1

@@ -95,3 +95,9 @@
 - **THEN** `RunScheduler` 默认将全局同时运行上限设为 `24`（`chat` 与 `work` 共享同一全局信号量）；显式传入或环境变量设为正整数时按配置生效，`0` 表示不设限。
 - **WHEN** 全局并发槽位已满（`_global_semaphore.locked()` 为真），新提交的跨窗口任务需等待可用并发槽位时
 - **THEN** 调度器通过 `RunCoordinator` + `EventHub` 向该任务流推送 `stage = "server_busy"`（`label = "服务器繁忙，请稍后再试"`）并同步写入快照阶段映射；工作台前端 `RunProgress` 直接渲染为「服务器繁忙，请稍后再试」，直到获得槽位后被后续执行阶段替换。
+
+### Requirement C18: 续传清理与防复读交付门禁
+- **WHEN** 通过 `continue_run` 从 `paused` 或 `failed` 恢复既有 Run
+- **THEN** 清除 `payload.facts.user_answers` 中遗留的临时 `steer:*` 键（保留结构化追问或模式确认答复）；当未传入显式 `guidance` 时自动注入要求从断点推进未完成步骤并禁止复述上轮停下说明的 `continuation_guidance`；`resume_visible_output` 仅以只读防重提示写入记录，不得压入 `delivered_stages` 强行前置拼接到新回答开头。
+- **WHEN** `work` 模式运行触发 `delivery_tool_gaps` 或 `missing_paper_artifacts` 门禁检查
+- **THEN** 至少允许 2 次内部重纠提醒并明确禁止请求用户回复“继续”或停下二次确认，促成真实文件写入与编译交付。

@@ -5,11 +5,10 @@ import {
   FolderOpen,
   KeyRound,
   MessageSquarePlus,
-  Pause,
-  Play,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Square,
 } from "lucide-react";
 import {
   Command,
@@ -32,16 +31,14 @@ export interface CommandPaletteProps {
   conversations: Conversation[];
   projects: Project[];
   commands: UserPromptCommand[];
-  canPause?: boolean;
-  canContinue?: boolean;
+  canStop?: boolean;
   onNewChat: () => void;
   onSelectConversation: (conversationId: string) => void;
   onStartInProject: (projectId: string) => void;
   onApplyCommand: (command: UserPromptCommand) => void;
   onNavigateOffice: (path: "/workspace/library" | "/workspace/skills" | "/workspace/research") => void;
   onOpenUserCenter: (tab: UserCenterTab) => void;
-  onPauseRun?: () => void;
-  onContinueRun?: () => void;
+  onStopRun?: () => void;
 }
 
 const ITEM_CLASS =
@@ -53,16 +50,14 @@ export function CommandPalette({
   conversations,
   projects,
   commands,
-  canPause,
-  canContinue,
+  canStop,
   onNewChat,
   onSelectConversation,
   onStartInProject,
   onApplyCommand,
   onNavigateOffice,
   onOpenUserCenter,
-  onPauseRun,
-  onContinueRun,
+  onStopRun,
 }: CommandPaletteProps) {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -108,16 +103,10 @@ export function CommandPalette({
                 <span>新建对话</span>
                 <CommandShortcut className="text-[#6e7e91]">主工作区</CommandShortcut>
               </CommandItem>
-              {canPause && onPauseRun && (
-                <CommandItem className={ITEM_CLASS} onSelect={() => runAndClose(onPauseRun)} value="暂停当前任务 pause">
-                  <Pause className="w-4 h-4 text-[#89aacc] shrink-0" />
-                  <span>暂停当前生成</span>
-                </CommandItem>
-              )}
-              {canContinue && onContinueRun && (
-                <CommandItem className={ITEM_CLASS} onSelect={() => runAndClose(onContinueRun)} value="继续处理任务 continue">
-                  <Play className="w-4 h-4 text-[#89aacc] shrink-0" />
-                  <span>继续处理当前任务</span>
+              {canStop && onStopRun && (
+                <CommandItem className={ITEM_CLASS} onSelect={() => runAndClose(onStopRun)} value="停止当前任务 stop cancel">
+                  <Square className="w-4 h-4 text-[#89aacc] shrink-0" />
+                  <span>停止当前生成</span>
                 </CommandItem>
               )}
             </CommandGroup>

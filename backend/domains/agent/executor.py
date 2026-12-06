@@ -57,23 +57,19 @@ class HarnessRunExecutor:
             recovery["continuation_guidance"] = list(run.continuation_guidance)
         visible = recovery.pop("resume_visible_output", None)
         if visible:
-            stages = list(recovery.get("delivered_stages", []))
-            prefix = "\n\n".join(stages)
-            draft = visible[len(prefix):].lstrip("\n") if prefix and visible.startswith(prefix) else visible
-            if draft:
-                stages.append(draft)
-                recovery["delivered_stages"] = stages
-                records = list(recovery.get("records", []))
-                records.append(
-                    MemoryRecord(
-                        session_id=run.session_id, run_id=run.run_id,
-                        task_id=run.task_id or run.run_id, source="reflection",
-                        kind="progress_update", retention="run",
-                        summary=self._harness.settings.prompts["continue_visible"],
-                        body={"already_visible_output": visible, "notice": "停止或进程结束前已显示的正文草稿，不代表整个任务完成。"},
-                    ).model_dump(mode="json")
-                )
-                recovery["records"] = records
+            # Keep prior visible output only as anti-duplication context; never glue
+            # stopped/failed meta-replies onto the front of subsequent attempts.
+            records = list(recovery.get("records", []))
+            records.append(
+                MemoryRecord(
+                    session_id=run.session_id, run_id=run.run_id,
+                    task_id=run.task_id or run.run_id, source="reflection",
+                    kind="progress_update", retention="run",
+                    summary=self._harness.settings.prompts["continue_visible"],
+                    body={"already_visible_output": visible, "notice": "上一轮中断前已展示给用户的文本，仅供避免重复；严禁原样复述或作为本次回答开头，请直接继续推进并交付最终成果。"},
+                ).model_dump(mode="json")
+            )
+            recovery["records"] = records
 
         history = []
         if self._history_service and run.account_id and run.conversation_id:
