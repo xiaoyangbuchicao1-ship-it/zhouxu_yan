@@ -37,11 +37,11 @@ export function ModelDrawer({
   const [maxOutputTokens, setMaxOutputTokens] = useState(model?.max_output_tokens ?? 16_384);
   const [thinkingModes, setThinkingModes] = useState<ThinkingMode[]>(model?.thinking_modes ?? ["none"]);
   const [defaultThinking, setDefaultThinking] = useState<ThinkingMode>(model?.default_thinking ?? "none");
-  const [supportsVision, setSupportsVision] = useState(model?.capabilities?.vision === "true");
+  const [supportsVision, setSupportsVision] = useState(model?.capabilities?.vision === "confirmed");
   const [protocolOverride, setProtocolOverride] = useState<string>(model?.protocol_override ?? "__inherit__");
   const [accessScope, setAccessScope] = useState<string>(model?.access_scope ?? "all");
   const [isDefault, setIsDefault] = useState(model?.is_default ?? false);
-  const [enabled, setEnabled] = useState(model?.enabled ?? true);
+  const [enabled, setEnabled] = useState(model?.enabled ?? false);
   const [inferHint, setInferHint] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -90,8 +90,7 @@ export function ModelDrawer({
     setSaving(true);
     setError(null);
     const capabilities: Record<string, string> = { ...(model?.capabilities ?? {}) };
-    if (supportsVision) capabilities.vision = "true";
-    else delete capabilities.vision;
+    capabilities.vision = supportsVision ? "confirmed" : "unsupported";
 
     const protoValue = protocolOverride === "__inherit__" ? null : (protocolOverride as ModelProtocol);
 
@@ -220,6 +219,7 @@ export function ModelDrawer({
                 <SelectTrigger className="admin-drawer-select" aria-label="协议覆盖"><SelectValue /></SelectTrigger>
                 <SelectContent className="admin-select-menu">
                   <SelectItem value="__inherit__">继承服务商协议</SelectItem>
+                  <SelectItem value="deepseek_chat_completions">DeepSeek Chat Completions</SelectItem>
                   <SelectItem value="openai_chat_completions">OpenAI Chat Completions</SelectItem>
                   <SelectItem value="openai_responses">OpenAI Responses</SelectItem>
                   <SelectItem value="anthropic_messages">Anthropic Messages</SelectItem>

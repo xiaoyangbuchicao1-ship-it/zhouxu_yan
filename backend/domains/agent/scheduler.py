@@ -41,6 +41,7 @@ class InMemoryRunScheduler:
         store: RunStore | None = None,
         on_change=None,
         *,
+        on_wait=None,
         max_restart_requeues: int = 1,
         max_concurrent_runs: int | None = None,
     ):
@@ -49,9 +50,10 @@ class InMemoryRunScheduler:
         self._sessions: dict[str, SessionRuntime] = {}
         self._lock = asyncio.Lock()
         self.on_change = on_change
+        self.on_wait = on_wait
         self._max_restart_requeues = max(0, int(max_restart_requeues))
-        raw_cap = os.environ.get("ZHOUXU_MAX_CONCURRENT_RUNS", "12").strip()
-        cap = max_concurrent_runs if max_concurrent_runs is not None else (int(raw_cap) if raw_cap.isdigit() else 12)
+        raw_cap = os.environ.get("ZHOUXU_MAX_CONCURRENT_RUNS", "24").strip()
+        cap = max_concurrent_runs if max_concurrent_runs is not None else (int(raw_cap) if raw_cap.isdigit() else 24)
         self._max_concurrent_runs = max(0, int(cap))
         self._global_semaphore = asyncio.Semaphore(self._max_concurrent_runs) if self._max_concurrent_runs > 0 else None
         self._running_executions = 0
@@ -228,7 +230,9 @@ class InMemoryRunScheduler:
     async def get_run(self, *, session_id: str, run_id: str) -> RunEnvelope:
         await self._ensure_session(session_id)
         async with self._lock:
-            return self._require_run(self._require_session(session_id), run_id).model_copy(deep=True)
+            run = self._require_run(self._require_session(session_id), run_id)
+            self._refresh_last_sequence(run)
+            return run.model_copy(deep=True)
 
     async def get_input_request(self, *, session_id: str, request_id: str) -> InputRequest:
         await self._ensure_session(session_id)
@@ -242,6 +246,8 @@ class InMemoryRunScheduler:
         await self._ensure_session(session_id)
         async with self._lock:
             s = self._require_session(session_id)
+            for run in s.runs.values():
+                self._refresh_last_sequence(run)
             return SessionSnapshot(
                 session_id=session_id,
                 active_run_id=s.active_run_id,
@@ -249,6 +255,13 @@ class InMemoryRunScheduler:
                 waiting_run_ids=[rid for rid, r in s.runs.items() if r.status == "waiting_user"],
                 runs=[r.model_copy(deep=True) for r in s.runs.values()],
             )
+
+    def _refresh_last_sequence(self, run: RunEnvelope) -> None:
+        visible = getattr(self._store, "visible", None)
+        if visible is None:
+            return
+        _, sequence = visible(run.run_id)
+        run.last_sequence = max(run.last_sequence, sequence)
 
     async def _cancel(self, *, session_id: str, run_id: str, terminal: RunStatus) -> DispatchResult:
         await self._ensure_session(session_id)
@@ -304,6 +317,8 @@ class InMemoryRunScheduler:
         acquired = False
         if self._global_semaphore is not None:
             self._waiting_for_slot += 1
+            if self._global_semaphore.locked() and self.on_wait is not None:
+                self.on_wait(run)
             try:
                 await self._global_semaphore.acquire()
                 acquired = True
@@ -442,6 +457,8 @@ class InMemoryRunScheduler:
 
     async def _persist_locked(self, session: SessionRuntime) -> None:
         if self._store is not None:
+            for run in session.runs.values():
+                self._refresh_last_sequence(run)
             await self._store.save(
                 PersistedSession(
                     snapshot=SessionSnapshot(

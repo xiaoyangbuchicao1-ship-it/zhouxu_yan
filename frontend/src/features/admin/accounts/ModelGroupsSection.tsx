@@ -80,13 +80,28 @@ export function ModelGroupsPanel({
                 {group.allowed_models.length === 0 ? (
                   <span className="admin-drawer-note">未勾选额外模型</span>
                 ) : (
-                  group.allowed_models.map((id) => (
-                    <span key={id} className="admin-cc-badge">
-                      {modelLabelMap.get(id)?.label ?? id}
-                    </span>
-                  ))
+                  group.allowed_models.map((id) => {
+                    const model = modelLabelMap.get(id);
+                    const disabled = model ? !model.enabled : false;
+                    return (
+                      <span
+                        key={id}
+                        className={disabled ? "admin-cc-badge is-unverified" : "admin-cc-badge"}
+                        title={disabled ? "尚未在「模型」页启用，开启后对成员生效" : undefined}
+                      >
+                        {model?.label ?? id}
+                        {disabled && <small>未启用</small>}
+                      </span>
+                    );
+                  })
                 )}
               </div>
+              {(() => {
+                const disabledCount = group.allowed_models.filter((id) => modelLabelMap.get(id)?.enabled === false).length;
+                return disabledCount > 0 ? (
+                  <p className="admin-drawer-note">组内 {disabledCount} 个模型尚未在「模型」页启用，开启后才会生效。</p>
+                ) : null;
+              })()}
             </article>
           ))}
         </div>

@@ -7,7 +7,7 @@ import { skillDisplayName, splitSkillsByReadiness } from "../../shared/lib/skill
 import type { MaritimeSkill, SkillResource, maritimeApi } from "./api/maritime-api";
 
 type Api = ReturnType<typeof maritimeApi>;
-const MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
+const MAX_PACKAGE_BYTES = 50 * 1024 * 1024;
 const errorText = (error: unknown) => (error instanceof Error ? error.message : "技能包没有导入，请重试。");
 
 function packageSize(size: number) {
@@ -65,7 +65,7 @@ export default function Skills({
       return;
     }
     if (file.size > MAX_PACKAGE_BYTES) {
-      onError("技能包不能超过 20 MB。");
+      onError("技能包不能超过 50 MB。");
       return;
     }
     setUploadBusy(true);
@@ -141,7 +141,7 @@ export default function Skills({
                 {uploadBusy ? <LoaderCircle className="md-spin" size={16} /> : <Upload size={16} />}
                 {uploadBusy ? "导入中…" : "上传 ZIP"}
               </button>
-              <span className="md-upload-limit">最大 20 MB</span>
+              <span className="md-upload-limit">最大 50 MB</span>
             </>
           )}
         </div>

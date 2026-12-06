@@ -100,15 +100,6 @@ export function formatTokenBudget(tokens: number): string {
   return tokens.toLocaleString("zh-CN");
 }
 
-export function slugProviderId(name: string, presetKey?: string): string {
-  const seed = (presetKey && presetKey !== "custom" ? presetKey : name)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return seed || `provider-${Date.now().toString(36).slice(-4)}`;
-}
-
 export function probeErrorText(code: string | null | undefined): string {
   if (!code) return "连接失败，请核对地址、协议与 API Key";
   const map: Record<string, string> = {
@@ -158,4 +149,8 @@ export function testAllSummary(results: { label: string; ok: boolean }[]): strin
   const failed = results.filter((r) => !r.ok).map((r) => r.label);
   const head = `全部测试完成：通过 ${results.length - failed.length} 个，失败 ${failed.length} 个`;
   return failed.length ? `${head}（${failed.join("、")}）` : head;
+}
+
+export function verifiedDisabledModels<T extends { connectivity_status: string; enabled: boolean }>(models: T[]): T[] {
+  return models.filter((model) => model.connectivity_status === "verified" && !model.enabled);
 }

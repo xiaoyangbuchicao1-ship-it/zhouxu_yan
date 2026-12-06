@@ -29,3 +29,12 @@
 ### Requirement: 种子数据与初始管理员保护
 - **WHEN** 系统停机做种子迁移或后台管理操作时
 - **THEN** `accounts`、管理员权限、`model_providers`（加密密钥）、`model_profiles`、`user_preferences`、`user_prompt_commands`、`system_settings` 与 OpenSearch 索引完整保留；环境变量配置的初始管理员不可被停用、降级或删除（返回 HTTP 400 `bootstrap_admin_protected`）。
+
+### Requirement: 解析缓存清理边界
+
+- **WHEN** 定时或手动清理扫描 `materials.cache_root` 的 SHA-256 目录
+- **THEN** 从 `material.json` 的 `manifest.material_id` 判断关联材料是否仍在库中，禁止以目录名直接匹配材料 ID；同内容复用缓存的 `content_fingerprint` 仍对应活跃附件时也须保留；只清理超过保护时限且明确关联已删除材料的缓存，缺失/损坏或无法识别归属的元数据保留并记录原因；原始附件目录仍按材料 ID 判断，备份不受影响。
+
+### Requirement: 冷启动索引发布临时目录
+- **WHEN** `zhouxu-init` 在只读挂载的 `/app/opensearch` 上执行法规索引发布
+- **THEN** 发布脚本把 `maritime_index.py --root` 继续指向只读语料根，但 `--run-dir` 必须位于系统可写临时目录；成功后自动删除临时目录，失败时保留并输出可诊断路径，不能尝试在 `/app/opensearch/.ai-tmp` 创建目录。

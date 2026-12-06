@@ -211,3 +211,38 @@ test("管理员账户备注别名与内联图片附件二进制接口调用正�
   assert.equal(blob.size, 4);
   assert.match(calls[1].url, /\/admin\/materials\/mat-99\/download\?inline=1$/);
 });
+
+test("账户权限摘要标记禁用态、未启用组内模型，并过滤已测通未启用模型", async () => {
+  const {
+    MODEL_POLICY_LABELS,
+    accountPermissionBadge,
+    summarizeAccountModelPreview,
+  } = await import("../src/features/admin/lib/admin-capabilities.ts");
+  const { verifiedDisabledModels } = await import("../src/features/admin/models/model-presets.ts");
+
+  assert.equal(MODEL_POLICY_LABELS.default, "按角色与分组");
+  assert.equal(MODEL_POLICY_LABELS.disabled, "禁用全部模型");
+
+  assert.deepEqual(
+    accountPermissionBadge({ model_policy: "disabled", group_name: "管理员", allowed_models: [] }),
+    { label: "模型已禁用", toneClass: "is-off" },
+  );
+  assert.deepEqual(
+    accountPermissionBadge({ model_policy: "default", group_name: "管理员", allowed_models: [] }),
+    { label: "管理员", toneClass: "is-grouped" },
+  );
+
+  const models = [
+    { profile_id: "deepseek-flash", label: "DeepSeek Flash", enabled: true, access_scope: "all", connectivity_status: "verified" },
+    { profile_id: "relay:gpt-5.6-luna", label: "GPT-5.6 Luna", enabled: false, access_scope: "allowlist", connectivity_status: "verified" },
+    { profile_id: "relay:claude-opus", label: "Claude Opus", enabled: false, access_scope: "allowlist", connectivity_status: "unverified" },
+  ];
+  const summary = summarizeAccountModelPreview(
+    "admin",
+    { model_policy: "default", allowed_models: [], group_allowed_models: ["relay:gpt-5.6-luna"] },
+    models,
+  );
+  assert.deepEqual(summary.active.map((m) => m.profile_id), ["deepseek-flash"]);
+  assert.deepEqual(summary.inactiveMatching.map((m) => m.profile_id), ["relay:gpt-5.6-luna", "relay:claude-opus"]);
+  assert.deepEqual(verifiedDisabledModels(models).map((m) => m.profile_id), ["relay:gpt-5.6-luna"]);
+});

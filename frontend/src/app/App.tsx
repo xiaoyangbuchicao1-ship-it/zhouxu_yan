@@ -2,7 +2,7 @@ import { lazy, Suspense } from "react";
 import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Toaster } from "../shared/ui/toaster";
-import { Toaster as Sonner } from "../shared/ui/sonner";
+import { Toaster as Sonner } from "sonner";
 import { TooltipProvider } from "../shared/ui/tooltip";
 import { saveSession } from "../shared/auth/auth-session";
 import LandingPage from "../features/landing/LandingPage";

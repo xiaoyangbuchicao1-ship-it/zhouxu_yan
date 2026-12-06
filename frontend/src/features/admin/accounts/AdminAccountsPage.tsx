@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Layers, Plus, Search, Users } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { createAdminApi, type AdminAccount, type AdminAccountUpdate, type AdminCapability, type AdminModelGroup, type AdminModelProfile } from "../api/admin-api";
-import { useCapabilities, useModelGroups } from "../lib/admin-capabilities";
+import { accountPermissionBadge, useCapabilities, useModelGroups } from "../lib/admin-capabilities";
 import { accountConversationPath } from "../lib/admin-navigation";
 import { accountRoleLabel, accountStatusLabel } from "../lib/admin-ui";
 import { useAdminOutlet } from "../AdminLayout";
@@ -238,7 +238,10 @@ export default function AdminAccountsPage() {
                           </td>
                           <td><StatusPill tone={account.role === "admin" ? "warn" : "muted"}>{accountRoleLabel(account.role)}</StatusPill></td>
                           <td>
-                            {cap?.group_name ? <span className="admin-group-badge is-grouped">{cap.group_name}</span> : <span className="admin-group-badge">默认开放</span>}
+                            {(() => {
+                              const badge = accountPermissionBadge(cap);
+                              return <span className={`admin-group-badge ${badge.toneClass}`.trim()}>{badge.label}</span>;
+                            })()}
                           </td>
                           <td><StatusPill tone={account.status === "active" ? "ok" : "muted"}>{accountStatusLabel(account.status)}</StatusPill></td>
                           <td className="admin-cell-muted admin-cell-nowrap">{account.register_ip || "—"}</td>

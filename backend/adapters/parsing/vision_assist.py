@@ -1,11 +1,4 @@
-"""Cached multimodal vision transcription for uploaded image materials.
-
-Gives pure-text models (and the attachment preview modal) an accurate, structured
-visual transcription of diagrams, schematics, screenshots, and tables by routing
-once per unique image SHA-256 through an active vision-capable model (preferring
-``deepseek-flash`` when configured).  Falls back honestly when no vision model
-is configured or when an upstream call fails.
-"""
+"""Cached multimodal vision transcription backed strictly by allowed model families."""
 
 from __future__ import annotations
 
@@ -13,14 +6,23 @@ import base64
 import hashlib
 import io
 import json
+import logging
 from pathlib import Path
 from typing import Callable
 
 import httpx
 
+from backend.adapters.llm.endpoint_policy import (
+    EndpointPolicyError,
+    local_model_hosts_enabled,
+    pinned_transport,
+    validate_model_endpoint,
+)
 from backend.config.settings import Settings
+from backend.contracts.model_profiles import PROTOCOL_IMPLIED_FAMILY
 from backend.core.db import WORKSPACE_ROOT
 
+logger = logging.getLogger(__name__)
 _PROMPT_VERSION = "v2"
 _VISION_PROMPT = (
     "请忠实提取这张图片的全部关键信息，供后续问答与检索使用：\n"
@@ -29,7 +31,6 @@ _VISION_PROMPT = (
     "3. 如含图表、电路连线、分区框或结构关系，简要说明各区域/模块之间的对应关系。\n"
     "要求：严格忠实于原图，严禁编造看不清的细节；确实模糊无法辨认处标注“[模糊]”。直接输出清晰的结构化纯文本，不要输出开场白或套话。"
 )
-
 VisionDescriber = Callable[[Path, str, str], tuple[str, str]]
 
 
@@ -41,13 +42,7 @@ def encode_image_for_transport(
     max_edge: int = 2048,
     prefer_png_limit: int = 1_200_000,
 ) -> tuple[str, str] | None:
-    """Return ``(media_type, base64_data)`` fitting within ``max_bytes``.
-
-    When the original image already fits under ``max_bytes`` and is a supported
-    wire media type, it is returned verbatim.  Otherwise Pillow composites any
-    alpha channel onto white and progressively downscales/re-encodes so large
-    screenshots or technical schematics stay crisp and deliverable.
-    """
+    """Return ``(media_type, base64_data)`` fitting within ``max_bytes``."""
     supported = {"image/png", "image/jpeg", "image/webp", "image/gif"}
     raw = source_path.read_bytes()
     if media_type in supported and len(raw) <= max_bytes:
@@ -75,14 +70,12 @@ def encode_image_for_transport(
             Image.Resampling.LANCZOS,
         )
 
-    # Prefer lossless PNG for schematics/screenshots when reasonably compact.
     png_buf = io.BytesIO()
     rgb.save(png_buf, format="PNG", optimize=True)
     png_bytes = png_buf.getvalue()
     if len(png_bytes) <= min(max_bytes, prefer_png_limit):
         return "image/png", base64.b64encode(png_bytes).decode("ascii")
 
-    # Progressive JPEG encoding & downscale fallback.
     current = rgb
     for quality in (88, 78, 68):
         buf = io.BytesIO()
@@ -106,45 +99,59 @@ def encode_image_for_transport(
     return None
 
 
-def _pick_vision_revision(model_registry):
+def _is_allowed_revision(rev, allowed_families: set[str]) -> bool:
+    profile = rev.profile
+    if not (
+        profile.configured
+        and profile.available
+        and profile.capabilities.vision == "confirmed"
+        and rev.endpoint
+    ):
+        return False
+    implied = PROTOCOL_IMPLIED_FAMILY.get(profile.protocol)
+    if implied and implied not in allowed_families:
+        return False
+    family = getattr(profile, "family", None)
+    if family is not None:
+        return family in allowed_families
+    return profile.protocol in {"deepseek_chat_completions", "openai_chat_completions", "openai_responses"}
+
+
+def _pick_vision_candidates(model_registry, allowed_families: list[str] | tuple[str, ...]) -> list:
+    """Collect and sort eligible vision revisions strictly by verified contracts."""
     directory = getattr(model_registry, "directory", None)
     candidates = []
+    default_id = None
     if directory is not None:
         try:
             candidates = list(directory.list_current())
-        except Exception:
+            default_fn = getattr(directory, "default_profile_id", None)
+            if callable(default_fn):
+                default_id = default_fn()
+        except Exception as exc:
+            logger.warning("vision_directory_list_failed err=%s", exc)
             candidates = []
     else:
         try:
             for profile in model_registry.profiles():
                 candidates.append(model_registry.resolve(profile.profile_id))
-        except Exception:
+            default_fn = getattr(model_registry, "default_profile_id", None)
+            if callable(default_fn):
+                default_id = default_fn()
+        except Exception as exc:
+            logger.warning("vision_registry_resolve_failed err=%s", exc)
             candidates = []
 
-    vision_ready = [
-        rev
-        for rev in candidates
-        if rev.profile.configured
-        and rev.profile.available
-        and rev.profile.capabilities.vision == "confirmed"
-        and rev.endpoint
-    ]
-    if not vision_ready:
-        return None
-
-    def priority(rev):
-        pid = rev.profile.profile_id.lower()
-        mid = rev.profile.model_id.lower()
-        if pid == "deepseek-flash" or "deepseek-flash" in mid:
-            return (0, pid)
-        if "flash" in mid or "mini" in mid or "haiku" in mid:
-            return (1, pid)
-        if "gpt-4o" in mid or "gemini" in mid:
-            return (2, pid)
-        return (3, pid)
-
-    vision_ready.sort(key=priority)
-    return vision_ready[0]
+    allowed = set(allowed_families)
+    indexed = [(idx, rev) for idx, rev in enumerate(candidates) if _is_allowed_revision(rev, allowed)]
+    indexed.sort(
+        key=lambda item: (
+            item[1].profile.profile_id != default_id and not bool(getattr(item[1].profile, "is_default", False)),
+            getattr(item[1].profile, "checked_on", None) is None,
+            item[0],
+        )
+    )
+    return [rev for _, rev in indexed]
 
 
 def _extract_response_text(protocol: str, data: dict) -> str:
@@ -224,41 +231,6 @@ def _build_request(protocol: str, model_id: str, media_type: str, b64_data: str)
                 }
             ],
         }
-    if protocol == "anthropic_messages":
-        return {
-            "model": model_id,
-            "max_tokens": 2048,
-            "temperature": 0,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": _VISION_PROMPT},
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": media_type,
-                                "data": b64_data,
-                            },
-                        },
-                    ],
-                }
-            ],
-        }
-    if protocol == "google_generative_language":
-        return {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": _VISION_PROMPT},
-                        {"inlineData": {"mimeType": media_type, "data": b64_data}},
-                    ],
-                }
-            ],
-            "generationConfig": {"maxOutputTokens": 2048, "temperature": 0},
-        }
     raise ValueError(f"unsupported_vision_protocol:{protocol}")
 
 
@@ -271,32 +243,87 @@ def _cache_dir(settings: Settings) -> Path:
     return target
 
 
+def _auth_headers(revision, secret: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if revision.auth_style == "bearer":
+        headers["Authorization"] = f"Bearer {secret}"
+    elif revision.auth_style == "x-api-key":
+        headers["x-api-key"] = secret
+        if revision.profile.protocol == "anthropic_messages":
+            headers["anthropic-version"] = "2023-06-01"
+    elif revision.auth_style == "x-goog-api-key":
+        headers["x-goog-api-key"] = secret
+    return headers
+
+
+def _try_candidate(
+    *,
+    settings: Settings,
+    model_registry,
+    revision,
+    wire_media: str,
+    b64_data: str,
+) -> tuple[str, str]:
+    profile = revision.profile
+    try:
+        key = model_registry.credential(revision)
+    except Exception:
+        return "", f"vision_assist_unavailable:credential:{profile.profile_id}"
+
+    headers = _auth_headers(revision, key.get_secret_value())
+    try:
+        allow_local = local_model_hosts_enabled()
+        validate_model_endpoint(revision.endpoint, allow_local=allow_local)
+        payload = _build_request(profile.protocol, profile.model_id, wire_media, b64_data)
+        with httpx.Client(
+            timeout=settings.materials.vision_assist_timeout_seconds,
+            follow_redirects=False,
+            trust_env=False,
+            transport=pinned_transport(allow_local=allow_local),
+        ) as client:
+            response = client.post(revision.endpoint, headers=headers, json=payload)
+    except EndpointPolicyError as exc:
+        return "", f"vision_assist_failed:{exc}"
+    except Exception as exc:
+        return "", f"vision_assist_failed:{type(exc).__name__}"
+
+    if not response.is_success:
+        return "", f"vision_assist_failed:http_{response.status_code}"
+    text = _extract_response_text(profile.protocol, response.json())
+    if not text:
+        return "", "vision_assist_failed:empty_response"
+    return text, f"vision_assist_ok:{profile.profile_id}"
+
+
 def create_vision_describer(settings: Settings, model_registry) -> VisionDescriber:
-    """Create a cached, fail-soft multimodal describer backed by the active model directory."""
+    """Create a cached, family-restricted multimodal describer with ordered fallback."""
 
     def describe(image_path: Path, media_type: str, fingerprint: str) -> tuple[str, str]:
         if not settings.materials.vision_assist_enabled:
             return "", "vision_assist_disabled"
-        revision = _pick_vision_revision(model_registry)
-        if revision is None:
+        candidates = _pick_vision_candidates(
+            model_registry,
+            settings.materials.vision_assist_allowed_families,
+        )
+        if not candidates:
             return "", "vision_assist_unavailable:no_vision_model"
-        profile = revision.profile
-        cache_key = hashlib.sha256(
-            f"{fingerprint}:{profile.profile_id}:{profile.model_id}:{_PROMPT_VERSION}".encode("utf-8")
-        ).hexdigest()[:32]
-        cache_file = _cache_dir(settings) / f"{cache_key}.json"
-        if cache_file.is_file():
-            try:
-                cached = json.loads(cache_file.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and isinstance(cached.get("text"), str) and cached["text"].strip():
-                    return cached["text"].strip(), f"vision_assist_cached:{profile.profile_id}"
-            except (OSError, ValueError) as exc:
-                import logging; logging.getLogger(__name__).debug('Vision cache unreadable: %s', exc)
 
-        try:
-            key = model_registry.credential(revision)
-        except Exception:
-            return "", f"vision_assist_unavailable:credential:{profile.profile_id}"
+        cache_root = _cache_dir(settings)
+        cache_files = {}
+        for revision in candidates:
+            profile = revision.profile
+            cache_key = hashlib.sha256(
+                f"{fingerprint}:{profile.profile_id}:{profile.model_id}:{_PROMPT_VERSION}".encode("utf-8")
+            ).hexdigest()[:32]
+            cache_file = cache_root / f"{cache_key}.json"
+            cache_files[profile.profile_id] = cache_file
+            if cache_file.is_file():
+                try:
+                    cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and isinstance(cached.get("text"), str) and cached["text"].strip():
+                        return cached["text"].strip(), f"vision_assist_cached:{profile.profile_id}"
+                except (OSError, ValueError) as exc:
+                    logger.debug("Vision cache unreadable: %s", exc)
 
         encoded = encode_image_for_transport(
             image_path,
@@ -308,43 +335,35 @@ def create_vision_describer(settings: Settings, model_registry) -> VisionDescrib
             return "", "vision_assist_failed:image_encode"
         wire_media, b64_data = encoded
 
-        headers = {"Content-Type": "application/json"}
-        secret = key.get_secret_value()
-        if revision.auth_style == "bearer":
-            headers["Authorization"] = f"Bearer {secret}"
-        elif revision.auth_style == "x-api-key":
-            headers["x-api-key"] = secret
-            if profile.protocol == "anthropic_messages":
-                headers["anthropic-version"] = "2023-06-01"
-        elif revision.auth_style == "x-goog-api-key":
-            headers["x-goog-api-key"] = secret
-
-        try:
-            payload = _build_request(profile.protocol, profile.model_id, wire_media, b64_data)
-            with httpx.Client(timeout=settings.materials.vision_assist_timeout_seconds) as client:
-                response = client.post(revision.endpoint, headers=headers, json=payload)
-            if not response.is_success:
-                return "", f"vision_assist_failed:http_{response.status_code}"
-            text = _extract_response_text(profile.protocol, response.json())
-            if not text:
-                return "", "vision_assist_failed:empty_response"
-            try:
-                cache_file.write_text(
-                    json.dumps(
-                        {
-                            "profile_id": profile.profile_id,
-                            "model_id": profile.model_id,
-                            "prompt_version": _PROMPT_VERSION,
-                            "text": text,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    encoding="utf-8",
-                )
-            except OSError as exc:
-                import logging; logging.getLogger(__name__).warning('Failed writing vision cache: %s', exc)
-            return text, f"vision_assist_ok:{profile.profile_id}"
-        except Exception as exc:
-            return "", f"vision_assist_failed:{type(exc).__name__}"
+        last_status = "vision_assist_unavailable:no_vision_model"
+        for revision in candidates:
+            text, status = _try_candidate(
+                settings=settings,
+                model_registry=model_registry,
+                revision=revision,
+                wire_media=wire_media,
+                b64_data=b64_data,
+            )
+            if text:
+                profile = revision.profile
+                try:
+                    cache_files[profile.profile_id].write_text(
+                        json.dumps(
+                            {
+                                "profile_id": profile.profile_id,
+                                "model_id": profile.model_id,
+                                "prompt_version": _PROMPT_VERSION,
+                                "text": text,
+                            },
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                except OSError as exc:
+                    logger.warning("Failed writing vision cache: %s", exc)
+                return text, status
+            last_status = status
+            logger.warning("vision_assist_candidate_failed profile=%s status=%s", revision.profile.profile_id, status)
+        return "", last_status
 
     return describe

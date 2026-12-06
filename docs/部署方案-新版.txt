@@ -1,0 +1,137 @@
+舟序（Zhouxu）新版重构后完整部署与换机迁移指南
+适用架构：双库独立 Linux 卷（zhouxu.sqlite3 + runs.sqlite3）+ ACR 自动镜像 + 离线语料/模型 ZIP 迁移
+
+================================================================
+零、 并发上限说明（先心中有数）
+================================================================
+1. 全局所有人总并发上限：默认 24 个同时运行的任务（由 .env 与 compose.yaml 中的 ZHOUXU_MAX_CONCURRENT_RUNS 控制；未配置时默认 24）。超过 24 个时，第 25 个起自动进入队列排队，不会报错丢失。
+2. 单个人的并发限制：代码没有写死单人配额，规则是：
+   - 同一个对话窗口内：同一时间只串行跑 1 个任务；
+   - 同一个人开多个对话窗口：可以同时并行跑多个，所有用户共享这 24 个全局槽位。
+3. 硬件参考：按你当前 Docker VM（4 核 / 7.76 GiB 内存），24 路纯聊天或“约 20 路聊天 + 2~4 路工作模式混合”均可稳定支撑；如果新机器有 32GB/48GB 并为 Docker 分配 16GB+ 内存，即便多人同时工作模式也能从容应对。
+
+================================================================
+第一步：当前电脑把新版源码推上旧 GitHub 仓库（冲突以新版本为准）
+================================================================
+沿用现有远程仓库：
+  origin = https://github.com/xiaoyangbuchicao1-ship-it/zhouxu_yan.git
+
+说明：项目根目录的 .gitignore 与 .github/workflows/deploy.yml 都已经按新版重构更新完毕。
+
+1. 先检查将要提交的文件，确保【绝不含】.env、data/、models/、backups/、*.sqlite3：
+   cd "d:\projects\codex\论文库\真正的舟序"
+   git status
+
+   （注：如果看到未跟踪的临时报告如 AI安检报告.md 不想推上 GitHub，不要 add 它即可；其余业务源码 backend/、frontend/、start/、deploy/、specs/、scripts/、tests/、opensearch/opensearch_delivery/、docs/、.github/、AGENTS.md、.gitignore、.dockerignore 正常提交。）
+
+2. 提交当前重构后的完整新版：
+   git add backend frontend start deploy specs scripts tests opensearch/opensearch_delivery docs .github AGENTS.md .gitignore .dockerignore README.md .gitattributes
+   git commit -m "chore: update to reshaped dual-ledger & parsing pipeline"
+
+3. 推送到旧 GitHub 仓库的 main 分支（若远端有旧历史导致冲突，直接以本地新版本为准覆盖）：
+   - 正常尝试：
+     git push origin main
+   - 如果报错提示远端与本地冲突（non-fast-forward），且你确定以当前重构版为准淘汰旧版历史，直接强制以新版为准推送：
+     git push --force-with-lease origin main
+
+================================================================
+第二步：GitHub Actions 自动构建并推送新版镜像到阿里云 ACR
+================================================================
+仓库里已有 .github/workflows/deploy.yml，推送 main 后会自动构建并覆盖推送两个镜像的 :latest 与 :<git-sha>：
+  1) <ACR_REGISTRY>/<ACR_NAMESPACE>/zhouxu-api:latest
+  2) <ACR_REGISTRY>/<ACR_NAMESPACE>/zhouxu-web:latest
+
+【推送前在 GitHub 仓库后台确认一次配置】：
+- Settings -> Secrets and variables -> Actions -> Secrets：
+  - ACR_USERNAME（你的阿里云 ACR 登录账号）
+  - ACR_PASSWORD（你的阿里云 ACR 登录密码/令牌）
+- Settings -> Secrets and variables -> Actions -> Variables（可选，如与默认值不同请填写）：
+  - ACR_REGISTRY（默认 registry.cn-hangzhou.aliyuncs.com）
+  - ACR_NAMESPACE（默认 zhouxu；如果你旧 ACR 用的是其它命名空间，这里一定要改成你的旧命名空间，否则会推错地方）
+
+推送完后，去 GitHub 仓库的 Actions 页面确认 "Build and Push ZhouXu Images" 全部变绿，就说明新版镜像已上传阿里云 ACR。
+
+================================================================
+第三步：哪些必须打包成 ZIP 搬给另一台电脑？（非常关键，新版有变化！）
+================================================================
+旧版只打包 data / models / opensearch 三个目录；【新版】运行期双库在 Docker Linux 卷里，而研究语料在 data/research 下，所以请拆成两个明确的包：
+
+【包 A】zhouxu-assets.zip（静态大模型、字体与海事知识库资产，可重复复用）
+请从当前项目根目录把以下 4 项打进 zhouxu-assets.zip（不要包含 opensearch/opensearch_delivery 和 data/files）：
+  ├── models/
+  │   ├── huggingface/                   （BGE-M3 离线向量模型，几个 GB）
+  │   └── fonts/                         （论文编译用中文字体）
+  ├── data/
+  │   └── research/                      （新架构必须：information_cards、capability_cards、papers 原文与 md）
+  ├── opensearch/
+  │   ├── corpus/                        （法规/案例原始语料）
+  │   ├── import/                        （嵌入向量导入包）
+  │   └── vector_db_data/opensearch/     （已有向量库索引快照，带上可免重建）
+  └── backups/
+      └── clean-seed-20261204.sqlite3    （干净初始化种子库，如新电脑不迁移账号则用它）
+
+【包 B】zhouxu-migration.zip（运行态迁移包：包含现有账号、已启用 GPT 模型、历史对话、上传附件与 .env 密钥）
+注意：绝不能直接拷 Windows 硬盘上的空壳或旧 .db！必须先运行官方导出脚本从 Linux 卷安全导出：
+1. 在当前电脑项目根目录执行：
+   .\start\windows\backup-export.cmd
+2. 脚本会自动暂停 zhouxu-api 刷盘并生成目录：
+   backups\zhouxu-migration-YYYYMMDD-HHMMSS\
+   里面完整包含：
+   ├── db-volume\                         （唯一双库：zhouxu.sqlite3 + runs.sqlite3）
+   ├── files\                             （originals/、generated/、derived/ 用户上传文件与成品）
+   └── .env                               （真实密钥配置）
+3. 把这个 backups\zhouxu-migration-YYYYMMDD-HHMMSS 文件夹打包成 zhouxu-migration.zip。
+   （提示：内含真实 API Key，仅离线点对点拷贝给新电脑，不要发到公开群或上传 Git！）
+
+================================================================
+第四步：在另一台电脑上【先删旧容器与旧镜像】，冲突以新版为准一键上线
+================================================================
+前提：新电脑只需安装 Docker Desktop 和 Git（不需要本地装 Python / Node / Typst）。
+
+1. 【先清理那台电脑上的旧版舟序容器与本地旧镜像】（按容器名精确清理，不误伤同一台机器的其它无关容器）：
+   docker rm -f zhouxu-web zhouxu-api zhouxu-init zhouxu-opensearch
+   docker rmi -f zhouxu-web:local zhouxu-api:local
+
+   - 如果那台电脑还留着【旧版舟序的匿名/旧数据卷】，且你确认用本次新版 + 迁移包完全覆盖（不想留旧机器脏库）：
+     docker volume rm -f zhouxu_zhouxu_db zhouxu_runtime-state
+
+2. 【拉取新版 GitHub 源码（若那台电脑已有旧代码目录且冲突，全部强制以新版为准）】：
+   - 如果是全新目录：
+     git clone https://github.com/xiaoyangbuchicao1-ship-it/zhouxu_yan.git D:\zhouxu-deploy
+     cd D:\zhouxu-deploy
+   - 如果那台电脑原本就有克隆目录，直接强制覆盖成新版：
+     cd D:\你的舟序目录
+     git fetch origin
+     git reset --hard origin/main
+
+3. 【解压资产 ZIP（覆盖旧本地资产）】：
+   - 把 zhouxu-assets.zip 解压覆盖到项目根目录（确保 models/、data/research/、opensearch/{corpus,import,vector_db_data}/、backups/clean-seed-20261204.sqlite3 都在正确位置；不要覆盖 Git 拉下来的 opensearch/opensearch_delivery/）。
+   - 如果需要迁入当前机器的账号/GPT模型/对话记录，把 zhouxu-migration.zip 解压到比如 D:\zhouxu-migration\。
+
+4. 【配置新电脑的 deploy\app\.env】：
+   - 如果要迁入原账号与密钥，从迁移包复制 .env 到 deploy\app\.env（若从零全新部署，复制 deploy\app\.env.example 为 deploy\app\.env 并填入密码和 API Key）；
+   - 打开 deploy\app\.env，把镜像地址改成你在阿里云 ACR 的地址：
+     ZHOUXU_API_IMAGE=registry.cn-hangzhou.aliyuncs.com/你的命名空间/zhouxu-api:latest
+     ZHOUXU_WEB_IMAGE=registry.cn-hangzhou.aliyuncs.com/你的命名空间/zhouxu-web:latest
+     ZHOUXU_WEB_PORT=18080
+
+5. 【先拉取新版 ACR 镜像，再恢复数据并一键启动】：
+   - 5.1 拉取最新版镜像（若本地有同名旧缓存，强制拉新版）：
+     docker compose --env-file deploy\app\.env -f deploy\app\compose.yaml pull
+
+   - 5.2 情况 A（带账号/历史对话迁移上线 — 推荐）：
+     .\start\windows\backup-restore.cmd -Source "D:\zhouxu-migration\zhouxu-migration-YYYYMMDD-HHMMSS" -Force
+     （该脚本会自动把双库导入 Linux 卷 zhouxu_zhouxu_db、恢复用户文件并执行 docker compose up -d --wait）
+
+   - 5.3 情况 B（不迁旧账号，用干净种子库全新起新站）：
+     docker compose --env-file deploy\app\.env -f deploy\app\compose.yaml up -d --wait
+
+6. 【核验上线结果】：
+   - 查看容器状态：
+     docker ps
+     （应看到 zhouxu-opensearch、zhouxu-api、zhouxu-web 均为 healthy/running，zhouxu-init 正常退出 Exited(0)）
+   - 浏览器访问新电脑地址（注意新版默认端口为 18080，不是旧版 8080）：
+     http://127.0.0.1:18080
+   - 健康检查：
+     http://127.0.0.1:18080/api/healthz
+     返回 {"status":"ok","steady_db":true,"hot_db":true} 即部署成功！

@@ -28,3 +28,18 @@ test("还没有正文的暂停任务能继续，有正文后才出现复制和�
   assert.deepEqual(visibleAnswerActions({ ...message, content: "已生成正文" }), { recovery: true, answer: true });
   assert.deepEqual(visibleAnswerActions({ ...message, content: "正在生成" }, "running"), { recovery: false, answer: false });
 });
+
+test("模型目录加载前、可用为0与存在可用模型时区分状态", async () => {
+  const { modelSelectState } = await import("../src/features/workspace/lib/model-selection.ts");
+  assert.deepEqual(modelSelectState(undefined, ""), { kind: "loading" });
+  assert.deepEqual(modelSelectState({ groups: [], default_profile_id: "deepseek-flash" }, "deepseek-flash"), { kind: "empty" });
+  const ready = modelSelectState(
+    {
+      default_profile_id: "deepseek-flash",
+      groups: [{ family: "deepseek", label: "DeepSeek", models: [{ profile_id: "deepseek-flash", label: "DeepSeek Flash", available: true }] }],
+    },
+    "missing-id",
+  );
+  assert.equal(ready.kind, "ready");
+  assert.equal(ready.selected.profile_id, "deepseek-flash");
+});

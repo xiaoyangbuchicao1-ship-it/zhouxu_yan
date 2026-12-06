@@ -162,6 +162,7 @@ def create_app(enable_startup_rag: bool = True) -> FastAPI:
                     run_store=run_store,
                     workspace_service=workspace_service,
                     max_concurrent_runs=max_concurrent,
+                    event_hub=event_hub,
                 )
                 app_instance.state.runtime_ready = True
             except PortError as exc:

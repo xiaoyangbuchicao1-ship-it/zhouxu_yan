@@ -67,7 +67,7 @@ class ProviderDiscoveryResult:
 
 @dataclass(frozen=True)
 class ProviderBalanceResult:
-    status: str  # "ok" | "unsupported" | "auth_failed" | "unreachable"
+    status: str  # "ok" | "unknown" | "unsupported" | "auth_failed" | "unreachable"
     supported: bool
     display: str | None = None
     currency: str | None = None
@@ -352,7 +352,7 @@ async def probe_provider_balance(
                         currency="USD",
                         source="oneapi",
                     )
-                used_usd = 0.0
+                used_usd: float | None = None
                 now = datetime.now(timezone.utc)
                 start = (now - timedelta(days=90)).strftime("%Y-%m-%d")
                 end = (now + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -369,8 +369,17 @@ async def probe_provider_balance(
                             raw_usage = _as_float(usage_data.get("total_usage"))
                             if raw_usage is not None:
                                 used_usd = raw_usage / 100.0
-                except Exception:
-                    used_usd = 0.0
+                except (httpx.HTTPError, ValueError, EndpointPolicyError):
+                    used_usd = None
+                if used_usd is None:
+                    return ProviderBalanceResult(
+                        status="unknown",
+                        supported=True,
+                        currency="USD",
+                        granted_balance=f"{hard_limit:.2f}",
+                        source="oneapi",
+                        notice="已读取 OneAPI 总额度，但用量接口不可用，当前可用余额未知。",
+                    )
                 remaining = max(0.0, hard_limit - used_usd)
                 return ProviderBalanceResult(
                     status="ok",

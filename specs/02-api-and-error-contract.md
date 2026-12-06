@@ -51,6 +51,68 @@
 - **WHEN** 模型档案或其版本的 `checked_on` 为空（从未核验，或管理端编辑生成的新版本沿用了空值）
 - **THEN** `ModelProfile`、`ModelRunSnapshot`、`ModelCapabilities` 均接受空值，`GET /workspace/models` 与管理端目录正常返回，不得因单个模型字段为空使整张模型列表返回 500。
 
+### Requirement: 检索字段与案例降级合同
+- **WHEN** 海事法规检索构造 OpenSearch 查询
+- **THEN** 默认过滤 `kind = "article"`；返回的 `locator` 为字符串，即使索引中的 `section_path` 是数组也要规整为可读字符串。
+- **WHEN** 案例索引快照校验已通过且 `CaseRetriever` 没有 embedding encoder
+- **THEN** 复用已缓存的索引结构校验结果，不为每次 `search()` 重复请求 `_mapping`，并用带快照过滤的 BM25 `multi_match` 返回结果；精确 `HH\d+` 案号命中与 `case_source_id` 规则保持不变。
+
+### Requirement: 测活与余额状态真实性
+- **WHEN** 模型探针开始后供应商版本或模型 `current_revision` 已推进
+- **THEN** 老版本探针结果不得写入新版本 `verification_json`，但仍记录本次测试审计结果；无模型且发现不支持时返回稳定英文下划线 `error_code`。
+- **WHEN** OneAPI subscription 返回有限额度而 usage 请求失败、非 JSON 或缺少用量字段
+- **THEN** 不得把用量伪造为 `0.0` 并返回完整 `status = "ok"` 余额；必须返回明确的未知/降级状态与通知，同时保留无限额度判断。
+
+### Requirement: 管理台统计、删除与下载错误合同
+- **WHEN** 管理台请求总览计数
+- **THEN** `audit_events` 只统计当前时间向前 24 小时内的审计记录。
+- **WHEN** 管理员删除账户
+- **THEN** 账户技能记录在级联删除前统计并在响应中返回真实 `skills_deleted` 数量。
+- **WHEN** 论文原文下载接口返回标准错误信封
+- **THEN** 前端先读取 `error.code` / `detail` 统一翻译后再抛出 `MaritimeApiError`，不得写死与后端脱节的兜底原因。
+
 ### Requirement: 管理台会话工具与技能调用仪表
 - **WHEN** 管理员请求 `GET /admin/accounts/{account_id}/conversations/{conversation_id}/tool-usage`
 - **THEN** 返回该会话每个 Run 的 `{run_id, status, mode, totals:{calls, ok, partial, empty, error, avg_ms, max_ms}, tools:[{tool, source, calls, ok, partial, empty, error, avg_ms, max_ms, error_codes:{code:count}}], skills:[{skill_id, reads, activated}]}`，并附会话汇总 `totals`；工具数据取自热账 `runs.sqlite3.tool_calls`，技能读取与激活取自该 Run 检查点中的 `read_skill` 调用参数与 `active_skills`；某 Run 缺少对应记录时返回 `tools: []` / `skills: []` 并标注 `recorded: false`，不伪造 0 次调用；会话不属于该账号时返回 HTTP 404。
+
+### Requirement: 材料上传配额的零值语义
+- **WHEN** 账户材料配额 `quota_mb <= 0` 且用户上传文件
+- **THEN** 总配额校验不设置上限（传递 `quota_bytes = None`），仍执行单文件硬上限与文件类型/权限校验；不得把“不限制”转换为 0 字节并返回 HTTP 413。
+
+### Requirement: 论文信息卡筛选值合同
+- **WHEN** 调用 `information_card_search`
+- **THEN** Schema 描述列明 `evidence_type` 唯一有效值为 `paper_excerpt`；`topics` 为 `shipping_trade`、`ship_seafarer`、`liability_compensation`、`contract_cargo`、`jurisdiction_arbitration`、`safety_emergency`、`maritime_law_general`、`pollution_environment`，不确定时省略；零命中时依次去掉已传入的 `topics`、`evidence_type` 重查，以 `filters_relaxed` 记录实际放宽项；有命中则保留筛选。
+
+### Requirement: 运行产物下载状态
+- **WHEN** 资源所有者下载某 Run 的已生成预览产物
+- **THEN** `succeeded`、`paused`、`failed` 状态允许下载已有且校验通过的产物；`queued`、`running`、`pausing`、`waiting_user` 一律拒绝下载。状态检查与文件归属检查必须同时执行。
+
+### Requirement: 模型目录历史能力值归一
+- **WHEN** 从 SQLite 当前/历史版本读取或保存模型能力字段 `capabilities.vision`
+- **THEN** 历史字符串 `"true"`/`"false"` 必须归一为 `"confirmed"`/`"unsupported"` 后再进入 `ModelCapabilityFlags`；目录读取不得因单条历史脏值返回 500。
+
+### Requirement: 上传压缩成员真实解压上限
+- **WHEN** 技能包、DOCX 或 XLSX 读取 ZIP 成员
+- **THEN** 必须通过 `ZipFile.open()` 分块累计真实解压字节数；DOCX/XLSX 使用独立的 `max_uncompressed_bytes`（默认 `128 MiB`）熔断，不拿 `30 MiB` 上传压缩上限误杀合法大表格；压缩头部伪造的小 `file_size` 仍不得绕过熔断，50 MB 以内合规技能包仍可完整读取。
+
+### Requirement: 代理来源与内联附件边界
+- **WHEN** 请求从非 Cloudflare 受信链路到达，或携带外部伪造的 `CF-Connecting-IP`
+- **THEN** 限流只使用真实连接对端或由受信代理剥离后注入的地址；外部请求头不得改变客户端 IP。
+- **WHEN** 用户请求材料 `download?inline=1`
+- **THEN** 仅 PNG/JPEG/WEBP/GIF 与 PDF 可内联；SVG/HTML 等主动内容强制附件下载，并返回 `X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: sandbox`。
+
+### Requirement: 外连端点 SSRF 与重定向防线
+- **WHEN** 模型发现探针、视觉辅助、`WebParser` 或 MinerU 远程接口向外连端点发请求
+- **THEN** 端点先经统一 `endpoint_policy` 校验并使用固定解析传输；关闭自动重定向（仅允许逐跳校验安全目标），默认禁止私网、环回、元数据和 Unix socket，`allow_local` 显式开启时仍允许配置的本地模型地址。
+
+### Requirement: 并发偏好初始化幂等
+- **WHEN** 同一账户并发首次读取或更新个人偏好
+- **THEN** 初始化必须是原子幂等操作，不得因 Check-Then-Insert 触发主键冲突 500，且首次命令播种仍只执行一次。
+
+### Requirement: 执行沙箱与恢复日志边界
+- **WHEN** 论文编译工具执行
+- **THEN** 使用配置选择的执行沙箱工厂；恢复写日志前拒绝符号链接，所有写入仍限制在当前工作区。
+
+### Requirement: 语料路径与历史附件降级
+- **WHEN** 显式配置 `information_cards_dir` 或从任意工作目录启动
+- **THEN** 显式目录优先，所有相对路径均锚定项目根；历史 Run 引用已删除附件时返回可继续的明确降级提示，不伪造材料内容。

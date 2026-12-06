@@ -93,12 +93,10 @@ async def admin_delete_account(account_id: str, request: Request, force: bool = 
     settings = require_state(request, "settings")
     purge_account_files(settings, account_id)
     purge_material_files(settings, deleted["material_storage_keys"])
-    skill_svc = getattr(request.app.state, "skill_service", None)
-    skills_deleted = skill_svc.admin_remove_account_skills(account_id) if skill_svc else 0
     return {
         "deleted": True, "account_id": deleted["account_id"], "email": deleted["email"],
         "conversations_deleted": len(deleted["conversation_ids"]), "materials_deleted": len(deleted["material_storage_keys"]),
-        "skills_deleted": skills_deleted, "active_runs_terminated": deleted["active_runs_terminated"],
+        "skills_deleted": deleted["skills_deleted"], "active_runs_terminated": deleted["active_runs_terminated"],
     }
 
 
@@ -201,14 +199,14 @@ async def admin_data(request: Request, _principal=Depends(require_admin)):
     hs = maint.host_storage()
     payload["host_storage"] = hs
     payload["elastic_storage"] = elastic_storage_status(load_ops_config(require_state(request, "database")).material_quota_mb, hs)
-    payload["cleanup_preview"] = maint.cleanup_preview()
+    payload["cleanup_preview"] = await maint.cleanup_preview_async()
     payload["backups"] = maint.list_backups()
     return payload
 
 
 @router.post("/data/cleanup")
-def admin_data_cleanup(request: Request, principal=Depends(require_admin)):
-    return require_state(request, "maintenance_service").run_cleanup(actor_id=principal.id, reason="manual")
+async def admin_data_cleanup(request: Request, principal=Depends(require_admin)):
+    return await require_state(request, "maintenance_service").run_cleanup_async(actor_id=principal.id, reason="manual")
 
 
 @router.post("/data/backups")

@@ -16,6 +16,9 @@ test("管理员列表使用简短的业务文案", () => {
   assert.equal(accountStatusLabel("active"), "正常");
   assert.equal(accountStatusLabel("disabled"), "已停用");
   assert.equal(auditActionLabel("account.status_changed"), "调整账户状态");
+  assert.equal(auditActionLabel("model_group.updated"), "修改模型分组");
+  assert.equal(auditActionLabel("model.domestic_defaults_applied"), "批量应用默认配置");
+  assert.equal(auditActionLabel("task.deleted"), "删除对话任务");
 });
 
 test("225个账户按20条分页，按邮箱称呼、状态和角色能找到目标", () => {

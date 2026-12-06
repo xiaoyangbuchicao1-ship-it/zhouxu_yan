@@ -31,7 +31,7 @@ import { InitialLoading, LoadError, PageHeader, RefreshButton, StatusPill } from
 import { DiscoverModelsDialog, DomesticDefaultDialog } from "./ModelBatchDialogs";
 import { ModelDrawer } from "./ModelDrawer";
 import { ProviderDrawer } from "./ProviderDrawer";
-import { ACCESS_SCOPE_LABELS, balanceTooltip, formatThinkingSummary, formatTokenBudget, probeErrorText, probeFailureText, protocolDisplayName, testAllSummary } from "./model-presets";
+import { ACCESS_SCOPE_LABELS, balanceTooltip, formatThinkingSummary, formatTokenBudget, probeErrorText, probeFailureText, protocolDisplayName, testAllSummary, verifiedDisabledModels } from "./model-presets";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../../../shared/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/select";
 
@@ -97,6 +97,8 @@ export default function AdminModelsPage() {
         return !q || m.label.toLowerCase().includes(q) || m.upstream_model_id.toLowerCase().includes(q);
       });
   }, [models, activeProviderId, scopeFilter, query]);
+
+  const verifiedDisabled = useMemo(() => verifiedDisabledModels(providerModels), [providerModels]);
 
   async function runAction(key: string, fn: () => Promise<void>) {
     if (busyAction) return;
@@ -164,6 +166,26 @@ export default function AdminModelsPage() {
         setTestAllProgress(null);
         await directoryQuery.refetch();
       }
+    });
+  }
+
+  async function handleToggleEnabled(model: AdminModelProfile) {
+    await runAction(`toggle:${model.profile_id}`, async () => {
+      await api.updateModel(model.profile_id, { enabled: !model.enabled });
+      setFeedback({ tone: "ok", text: `${!model.enabled ? "已启用" : "已停用"}「${model.label}」` });
+      await directoryQuery.refetch();
+    });
+  }
+
+  async function handleEnableVerified() {
+    await runAction("enable-verified", async () => {
+      let enabledCount = 0;
+      for (const model of verifiedDisabled) {
+        await api.updateModel(model.profile_id, { enabled: true });
+        enabledCount += 1;
+      }
+      setFeedback({ tone: "ok", text: `已启用 ${enabledCount} 个已测通模型` });
+      await directoryQuery.refetch();
     });
   }
 
@@ -242,6 +264,11 @@ export default function AdminModelsPage() {
                     <button type="button" className="admin-row-action" disabled={Boolean(busyAction) || providerModels.length === 0} onClick={() => void handleTestAll(providerModels)}>
                       {busyAction === "test-all" ? <LoaderCircle className="admin-spin" size={14} /> : <FlaskConical size={14} />}{testAllProgress ?? "全部测试"}
                     </button>
+                    {verifiedDisabled.length > 0 && (
+                      <button type="button" className="admin-row-action" disabled={Boolean(busyAction)} onClick={() => void handleEnableVerified()}>
+                        <Check size={14} />启用已测通 ({verifiedDisabled.length})
+                      </button>
+                    )}
                     <button type="button" className="admin-row-action" disabled={Boolean(busyAction)} onClick={() => void handleDiscover(activeProvider)}>
                       {busyAction === `discover:${activeProvider.id}` ? <LoaderCircle className="admin-spin" size={14} /> : <Download size={14} />}拉取模型
                     </button>
@@ -290,7 +317,7 @@ export default function AdminModelsPage() {
                               <div className="admin-cell-primary">
                                 {model.label}
                                 {model.is_default && <span className="admin-default-tag"><Star size={11} />默认</span>}
-                                {model.capabilities?.vision === "true" && <span className="admin-cc-badge">识图</span>}
+                                {model.capabilities?.vision === "confirmed" && <span className="admin-cc-badge">识图</span>}
                               </div>
                               <div className="admin-cell-muted">{model.upstream_model_id}</div>
                             </td>
@@ -308,6 +335,11 @@ export default function AdminModelsPage() {
                                 <button type="button" className="admin-row-action" disabled={Boolean(busyAction)} onClick={() => void handleTestModel(model)}>
                                   {busyAction === `test-model:${model.profile_id}` ? "测试中…" : "测活"}
                                 </button>
+                                {!model.is_default && (
+                                  <button type="button" className="admin-row-action" disabled={Boolean(busyAction) || (!model.enabled && model.connectivity_status !== "verified")} title={!model.enabled && model.connectivity_status !== "verified" ? "请先测活通过后再启用" : undefined} onClick={() => void handleToggleEnabled(model)}>
+                                    {model.enabled ? "停用" : "启用"}
+                                  </button>
+                                )}
                                 {!model.is_default && model.enabled && (
                                   <button type="button" className="admin-row-action" disabled={Boolean(busyAction)} onClick={() => void runAction(`def:${model.profile_id}`, async () => { await api.updateModel(model.profile_id, { is_default: true }); await directoryQuery.refetch(); setFeedback({ tone: "ok", text: `已设「${model.label}」为默认模型` }); })}>设默认</button>
                                 )}
@@ -374,7 +406,7 @@ export default function AdminModelsPage() {
               max_output_tokens: item.max_output_tokens,
               thinking_modes: item.thinking_modes,
               default_thinking: item.default_thinking,
-              enabled: true,
+              enabled: false,
               access_scope: "all",
             });
             setDiscoverState((prev) => prev ? { ...prev, models: prev.models.map((m) => (m.id === item.id ? { ...m, already_added: true } : m)) } : prev);

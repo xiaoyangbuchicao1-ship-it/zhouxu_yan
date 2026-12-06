@@ -12,15 +12,17 @@ _DELIVERY_TOOL_EQUIVALENTS: dict[str, frozenset[str]] = {
 
 
 def delivery_tool_gaps(
-    selected_skill_id: object, active_skills: list[dict], results: list[dict]
+    selected_skill_id: object, active_skills: list[dict], results: list[dict],
+    *, available_tools: set[str] | None = None,
 ) -> list[str]:
-    """返回已激活技能要求但尚未有成功回执的工具清单。"""
+    """交付要求成功回执；当前开放的前置检索只要求真实尝试一次。"""
     ids: list[str] = []
     if isinstance(selected_skill_id, str) and selected_skill_id.strip():
         ids.append(selected_skill_id.strip())
     ids.extend(item["skill_id"] for item in active_skills if isinstance(item.get("skill_id"), str))
 
     required: list[str] = []
+    preflight: list[str] = []
     registry = default_skill_registry()
     for skill_id in dict.fromkeys(ids):
         try:
@@ -30,17 +32,24 @@ def delivery_tool_gaps(
         for tool in meta.get("required_tools") or []:
             if isinstance(tool, str) and tool not in required:
                 required.append(tool)
+        for tool in meta.get("preflight_tools") or []:
+            if isinstance(tool, str) and tool in (available_tools or set()) and tool not in preflight:
+                preflight.append(tool)
 
     succeeded = {
         item.get("tool_name")
         for item in results
         if isinstance(item, dict) and item.get("outcome") == "ok"
     }
+    called = {
+        item.get("tool_name") for item in results
+        if isinstance(item, dict) and not (isinstance(item.get("result"), dict) and item["result"].get("status") == "not_executed")
+    }
     return [
         tool
         for tool in required
         if tool not in succeeded and not (_DELIVERY_TOOL_EQUIVALENTS.get(tool, frozenset()) & succeeded)
-    ]
+    ] + [tool for tool in preflight if tool not in called]
 
 
 def missing_paper_artifacts(active_skills: list[dict], artifacts: list[dict]) -> list[str]:

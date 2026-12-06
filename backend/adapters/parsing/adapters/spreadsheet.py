@@ -16,6 +16,7 @@ from backend.adapters.parsing.adapters.common import (
     material_id,
     material_name,
     unit_id,
+    validate_zip_archive,
 )
 
 
@@ -46,6 +47,11 @@ class SpreadsheetParser:
                     _row_blocks(key, "CSV", rows, self.settings.table_rows_per_block)
                 )
             else:
+                validate_zip_archive(
+                    path,
+                    total_limit=self.settings.max_uncompressed_bytes,
+                    member_limit=self.settings.max_uncompressed_bytes,
+                )
                 from openpyxl import load_workbook
 
                 workbook = load_workbook(path, read_only=False, data_only=False)

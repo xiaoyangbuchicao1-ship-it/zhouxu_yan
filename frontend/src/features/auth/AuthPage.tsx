@@ -49,7 +49,7 @@ export default function AuthPage({ mode = "login" }: { mode?: AuthMode | "accoun
   const [retry, setRetry] = useState(0);
   const [accountName, setAccountName] = useState(session?.account.display_name || "");
   const [accountSaved, setAccountSaved] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null); const [authConfigError, setAuthConfigError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof AuthCredentials, string>>>({});
   const requestRef = useRef<AbortController | null>(null);
@@ -87,11 +87,14 @@ export default function AuthPage({ mode = "login" }: { mode?: AuthMode | "accoun
   useEffect(() => {
     if (mode === "account") return;
     const controller = new AbortController();
+    setAuthConfigError(null);
     fetchAuthConfig(controller.signal)
       .then(cfg => {
         if (!controller.signal.aborted) setAuthConfig(cfg);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!controller.signal.aborted) setAuthConfigError("登录服务配置加载失败，请刷新页面或稍后重试。");
+      });
     return () => controller.abort();
   }, [mode]);
 
@@ -460,8 +463,8 @@ export default function AuthPage({ mode = "login" }: { mode?: AuthMode | "accoun
             </>
           )}
 
-          {error && <div className="auth-error" ref={alertRef} role="alert" tabIndex={-1}>
-            <p>{error}</p>
+          {(error || authConfigError) && <div className="auth-error" ref={alertRef} role="alert" tabIndex={-1}>
+            <p>{error || authConfigError}</p>
             {errorCode === "account_email_exists" && <Link to="/login" state={{ email }}>使用这个邮箱登录<ArrowRight size={13} aria-hidden="true" /></Link>}
           </div>}
         </div>

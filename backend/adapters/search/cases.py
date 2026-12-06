@@ -28,6 +28,7 @@ class CaseRetriever:
             },
         )
         self.index = self.source.version
+        self._validated = False
 
     async def request(self, method, path, **kwargs):
         r = await self.client.request(method, path, **kwargs)
@@ -35,12 +36,15 @@ class CaseRetriever:
         return r.json()
 
     async def validate_index(self):
+        if self._validated:
+            return
         data = await self.request("GET", f"/{self.index}/_mapping")
         meta = data[self.index]["mappings"].get("_meta", {})
         if meta.get("snapshot_id") != self.source.version or meta.get(
             "manifest_sha256"
         ) != text_hash(json.dumps(self.source.manifest, sort_keys=True)):
             raise CaseSourceError("index_snapshot")
+        self._validated = True
 
     async def search(self, query, limit=None, case_id=None):
         limit = min(limit or self.cfg.default_results, self.cfg.max_results)
@@ -50,22 +54,21 @@ class CaseRetriever:
         if case_id:
             rows = [row for row in self.source.chunks if row["case_id"] == case_id][:1]
             return self.pack(rows, {}, limit, "identity")
-        if self.encoder is None:
-            raise RuntimeError("case_encoder_unavailable")
-        vector = await self.encoder.encode(query)
-        if len(vector) != 1024 or not all(math.isfinite(v) for v in vector):
-            raise CaseSourceError("encoder_contract")
         filters = [{"term": {"snapshot_id": self.source.version}}]
-        queries = [
-            {
-                "bool": {
-                    "must": [
-                        {"multi_match": {"query": query, "fields": ["text", "title^3"]}}
-                    ],
-                    "filter": filters,
-                }
-            },
-            {
+        queries = [{
+            "bool": {
+                "must": [
+                    {"multi_match": {"query": query, "fields": ["text", "title^3"]}}
+                ],
+                "filter": filters,
+            }
+        }]
+        method = "bm25"
+        if self.encoder is not None:
+            vector = await self.encoder.encode(query)
+            if len(vector) != 1024 or not all(math.isfinite(v) for v in vector):
+                raise CaseSourceError("encoder_contract")
+            queries.append({
                 "knn": {
                     "embedding": {
                         "vector": vector,
@@ -73,8 +76,8 @@ class CaseRetriever:
                         "filter": {"bool": {"filter": filters}},
                     }
                 }
-            },
-        ]
+            })
+            method = "vector_reserved"
 
         async def hits(q):
             data = await self.request(
@@ -125,7 +128,7 @@ class CaseRetriever:
             if cid not in seen:
                 ordered.append(by_case[cid])
                 seen.add(cid)
-        return self.pack(ordered, ranks, limit, "vector_reserved")
+        return self.pack(ordered, ranks, limit, method)
 
     def pack(self, rows, ranks, limit, method):
         items = []

@@ -1,4 +1,9 @@
 import { resolveErrorMessage } from "./error-messages.ts";
+import { saveSession } from "../auth/auth-session.ts";
+
+export function handleUnauthorized(status: number): void {
+  if (status === 401) saveSession(null, resolveErrorMessage("authentication_required", undefined, status));
+}
 
 export interface ErrorEnvelopePayload {
   detail?: unknown;
@@ -78,6 +83,7 @@ export async function apiFetchJson<T>(path: string, options: ApiFetchOptions = {
     if (response.status === 204) return undefined as T;
     const data = await response.json().catch(() => undefined);
     if (!response.ok) {
+      if (token) handleUnauthorized(response.status);
       const parsed = parseApiErrorPayload(response.status, data);
       throw new ApiError(parsed.code, response.status, parsed.message, parsed.recoverable);
     }

@@ -18,7 +18,7 @@ from pathlib import Path
 from backend.config.settings import BACKEND_ROOT, Settings
 from backend.contracts.modules.loop import ActionResult, ToolSpec
 from backend.contracts.schemas.core import ModuleRequest, PortError
-from backend.adapters.sandbox.native import NativeProvider
+from backend.adapters.sandbox.factory import create_execution_provider
 from backend.adapters.sandbox.workspace import _safe_part
 
 
@@ -46,7 +46,7 @@ def _skill_dir(settings: Settings) -> Path:
 class PaperCompileTool:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.execution = NativeProvider(settings)
+        self.execution = create_execution_provider(settings)
 
     @property
     def spec(self) -> ToolSpec:

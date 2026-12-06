@@ -93,12 +93,20 @@ class InformationCardRetriever:
         evidence_type: str | None = None,
         topics: list[str] | None = None,
     ) -> dict:
-        """`topics` only narrows: when it matches nothing the search is repeated without it."""
-        result = await self._search(query, limit=limit, evidence_type=evidence_type, topics=topics)
-        if topics and not result["items"]:
-            result = await self._search(query, limit=limit, evidence_type=evidence_type, topics=None)
-            result["filters_relaxed"] = ["topics"]
-            result["notice"] = "topics 过滤没有命中，已忽略 topics 重新检索；topics 须取自论文卡既有标签，不确定时请省略。"
+        """Optional filters narrow results; relax them in order only after zero hits."""
+        filters = {"topics": topics, "evidence_type": evidence_type}
+        result = await self._search(query, limit=limit, **filters)
+        relaxed = []
+        for name in filters:
+            if result["items"]:
+                break
+            if filters[name]:
+                filters[name] = None
+                relaxed.append(name)
+                result = await self._search(query, limit=limit, **filters)
+        if relaxed:
+            result["filters_relaxed"] = relaxed
+            result["notice"] = f"{', '.join(relaxed)} 过滤没有命中，已忽略并重新检索；筛选值须取自论文卡既有枚举，不确定时请省略。"
         return result
 
     async def _search(

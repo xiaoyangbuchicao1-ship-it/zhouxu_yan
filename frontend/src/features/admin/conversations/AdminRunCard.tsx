@@ -20,6 +20,7 @@ import {
 import type { AdminConversationRun, AdminConversationSource } from "../api/admin-api";
 import { formatAdminDate, formatAdminDuration, sourceKindLabel, statusLabel } from "../lib/admin-format";
 import { Markdown } from "../../../shared/workspace/PublicMarkdown";
+import { isNavigableHref } from "../../../shared/lib/safe-href";
 
 const LONG_ANSWER_LIMIT = 1200;
 
@@ -226,7 +227,7 @@ export function AdminRunCard({
                         {[source.domain, source.locator, source.section, source.authors, source.collection, source.version_date, source.version_label].filter(Boolean).join(" · ") || source.source_id}
                       </p>
                     </div>
-                    {source.kind === "web" && source.url ? (
+                    {source.kind === "web" && isNavigableHref(source.url) ? (
                       <a className="admin-cc-btn" href={source.url} target="_blank" rel="noopener noreferrer">打开链接</a>
                     ) : (
                       <button type="button" className="admin-cc-btn" onClick={() => onInspectSource(source)}>查看正文</button>

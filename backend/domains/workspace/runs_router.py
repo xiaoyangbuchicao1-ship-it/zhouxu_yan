@@ -140,6 +140,7 @@ async def submit_run(conversation_id: str, body: WorkbenchSubmitRunRequest, requ
     if body.dispatch_mode == "steer":
         if not body.target_run_id:
             raise AppError("target_run_id_required", status_code=400)
+        _resolve_material_ids(request, principal, conversation_id, list(body.attached_material_ids))
         mat_ids = list(body.material_ids) or ws.list_conversation_material_ids(account_id=principal.id, conversation_id=conversation_id)
         _resolve_material_ids(request, principal, conversation_id, mat_ids)
         try:
@@ -214,7 +215,7 @@ async def download_artifact(run_id: str, artifact_id: str, request: Request, con
         run = await require_state(request, "run_coordinator").run(session_id=conversation_id, run_id=run_id)
     except SchedulerCommandError as exc:
         raise _command_error(exc) from exc
-    if run.account_id != principal.id or run.status != "succeeded":
+    if run.account_id != principal.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "paused", "failed"}:
         raise AppError("artifact_not_found", status_code=404)
     raw = run.execution_state.get("artifacts", []) if isinstance(run.execution_state, dict) else []
     selected = next((i for i in raw if isinstance(i, dict) and i.get("artifact_id") == artifact_id), None)
@@ -399,7 +400,7 @@ async def stream_events(
     return StreamingResponse(
         ndjson_event_stream(
             request=request, run_id=run_id, after_sequence=after_sequence, timeout_seconds=timeout_seconds,
-            heartbeat_seconds=heartbeat, hub=hub, get_run=get_run, sync_run=lambda r: _sync(request, principal, r),
+            heartbeat_seconds=heartbeat, conversation_id=conversation_id, hub=hub, get_run=get_run, sync_run=lambda r: _sync(request, principal, r),
             to_run_view=lambda r: workbench_run_view(r).model_dump(mode="json"), is_authorized=is_authorized,
         ),
         media_type="application/x-ndjson",

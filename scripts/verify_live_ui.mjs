@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { verifyBetaUi } from "./verify_beta_ui.mjs";
 
 const baseUrl = (process.argv[2] || "").replace(/\/+$/, "");
 if (!baseUrl) {
@@ -84,6 +85,7 @@ async function createAuthedContext(authSession, width = 1440, height = 900) {
 }
 
 try {
+  await verifyBetaUi(browser, baseUrl);
   // 1. Unauthenticated frozen zones & zero-overflow across desktop + mobile
   for (const vp of viewports) {
     for (const route of ["/", "/login", "/admin/login"]) {

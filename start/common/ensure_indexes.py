@@ -16,6 +16,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -166,8 +167,7 @@ def publish_law(project_root: Path, python: Path, url: str) -> None:
     script = opensearch_root / "opensearch_delivery" / "scripts" / "maritime_index.py"
     if not script.is_file():
         raise StartupError(f"缺少条文发布脚本：{script}")
-    run_dir = opensearch_root / ".ai-tmp" / f"startup-law-{time.strftime('%Y%m%d-%H%M%S')}"
-    run_dir.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix="zhouxu-startup-law-"))
     commands = [
         [str(python), "-B", str(script), "validate", "--root", str(opensearch_root), "--run-dir", str(run_dir)],
         [str(python), "-B", str(script), "create", "--root", str(opensearch_root), "--index", LAW_INDEX, "--url", url, "--run-dir", str(run_dir)],

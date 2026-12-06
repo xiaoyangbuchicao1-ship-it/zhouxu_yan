@@ -228,7 +228,7 @@ class CaptchaService:
             return False, None, "position_mismatch"
         if duration_ms < 200:
             return False, None, "slide_too_fast"
-        if trail is not None and 0 < len(trail) < 3:
+        if not isinstance(trail, list) or len(trail) < 3:
             return False, None, "trajectory_invalid"
         captcha_token = f"ctk_{secrets.token_hex(20)}"
         with self._lock:

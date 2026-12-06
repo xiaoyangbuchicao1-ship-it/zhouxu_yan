@@ -147,7 +147,7 @@ class SQLiteRunStore:
                 self._event_db = None
 
     def health_check(self) -> bool:
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             return db.execute("SELECT 1").fetchone()[0] == 1
 
     async def list_sessions(self) -> list[str]:
@@ -255,22 +255,38 @@ class SQLiteRunStore:
                     "INSERT OR REPLACE INTO run_events(run_id, sequence, body) VALUES (?, ?, ?)",
                     (event.run_id, event.sequence, body),
                 )
-                if event.type in {"delta", "answer", "done"}:
-                    row = self._event_db.execute(
-                        "SELECT text FROM run_visible WHERE run_id=?",
-                        (event.run_id,),
-                    ).fetchone()
-                    current = row[0] if row else ""
-                    if event.type == "delta":
-                        next_text = current + (event.text or "")
-                    elif event.type == "answer":
-                        next_text = event.text or ""
-                    else:
-                        next_text = event.text if event.text is not None else current
+                row = self._event_db.execute(
+                    "SELECT text, sequence FROM run_visible WHERE run_id=?",
+                    (event.run_id,),
+                ).fetchone()
+                current = row[0] if row else ""
+                current_sequence = int(row[1]) if row else 0
+                if event.type == "delta":
+                    next_text = current + (event.text or "")
+                elif event.type == "answer":
+                    next_text = event.text or ""
+                elif event.type == "done" and event.text is not None:
+                    next_text = event.text
+                else:
+                    next_text = current
+                self._event_db.execute(
+                    "INSERT INTO run_visible(run_id, text, sequence) VALUES (?, ?, ?) "
+                    "ON CONFLICT(run_id) DO UPDATE SET text=excluded.text, sequence=excluded.sequence",
+                    (event.run_id, next_text, max(current_sequence, event.sequence)),
+                )
+                checkpoint = self._event_db.execute(
+                    "SELECT body FROM run_checkpoints WHERE run_id=?", (event.run_id,)
+                ).fetchone()
+                if checkpoint is not None:
+                    body = json.loads(checkpoint[0])
+                    body["last_sequence"] = max(int(body.get("last_sequence", 0)), event.sequence)
                     self._event_db.execute(
-                        "INSERT INTO run_visible(run_id, text, sequence) VALUES (?, ?, ?) "
-                        "ON CONFLICT(run_id) DO UPDATE SET text=excluded.text, sequence=excluded.sequence",
-                        (event.run_id, next_text, event.sequence),
+                        "UPDATE run_checkpoints SET body=?, updated_at=? WHERE run_id=?",
+                        (
+                            json.dumps(body, ensure_ascii=False, separators=(",", ":")),
+                            datetime.now(timezone.utc).isoformat(),
+                            event.run_id,
+                        ),
                     )
 
     def visible(self, run_id: str) -> tuple[str, int]:
@@ -328,7 +344,7 @@ class SQLiteRunStore:
 
     def tool_summary(self, *, days: int = 7) -> dict[str, dict]:
         since = time.time() - days * 86400
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 "SELECT tool, COUNT(*) AS calls, "
@@ -349,7 +365,7 @@ class SQLiteRunStore:
 
     def source_summary(self, *, hours: int = 24) -> dict[str, dict]:
         since = time.time() - hours * 3600
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 "SELECT source, COUNT(*) AS calls, SUM(outcome='empty') AS empty, "
@@ -361,7 +377,7 @@ class SQLiteRunStore:
 
     def conversation_tool_usage(self, conversation_id: str) -> list[dict]:
         """按 Run/工具/结果/错误码聚合某会话的工具调用（只读）。"""
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 "SELECT run_id, tool, source, outcome, error_code, COUNT(*) AS calls, "
@@ -374,7 +390,7 @@ class SQLiteRunStore:
 
     def conversation_execution_states(self, conversation_id: str) -> dict[str, dict]:
         """读取某会话各 Run 检查点内的 execution_state；检查点损坏时显式报错。"""
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             rows = db.execute(
                 "SELECT run_id, body FROM run_checkpoints WHERE conversation_id=?", (conversation_id,)
             ).fetchall()
@@ -389,7 +405,7 @@ class SQLiteRunStore:
         return out
 
     def recent_calls(self, tool: str, *, limit: int = 20) -> list[dict]:
-        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as db:
+        with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 "SELECT ts, outcome, duration_ms, mode, account_id, conversation_id, run_id, error_code "

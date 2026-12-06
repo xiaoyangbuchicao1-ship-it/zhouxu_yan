@@ -16,6 +16,7 @@ import { InitialLoading, InlineError, LoadError, PageHeader, RefreshButton } fro
 import { AdminRunCard } from "./AdminRunCard";
 import { ToolUsagePanel } from "./ToolUsagePanel";
 import { isImageAttachment } from "../../../shared/lib/image-attachment";
+import { isNavigableHref } from "../../../shared/lib/safe-href";
 import { Markdown } from "../../../shared/workspace/PublicMarkdown";
 import {
   AlertDialog,
@@ -269,7 +270,7 @@ export default function AdminConversationDetailPage() {
             {sourcePreview?.loading ? <div className="admin-loading" style={{ minHeight: 160 }}><LoaderCircle className="admin-spin" size={18} />正在读取资料全文…</div>
               : sourcePreview?.doc ? <>
                 <div className="admin-source-prose"><Markdown content={sourcePreview.doc.text} /></div>
-                {sourcePreview.doc.source_url && <a href={sourcePreview.doc.source_url} target="_blank" rel="noopener noreferrer" className="admin-cc-inline-link">查看原始链接<ExternalLink size={13} /></a>}
+                {isNavigableHref(sourcePreview.doc.source_url) && <a href={sourcePreview.doc.source_url} target="_blank" rel="noopener noreferrer" className="admin-cc-inline-link">查看原始链接<ExternalLink size={13} /></a>}
               </> : <p className="admin-cc-hint">{sourcePreview?.error}</p>}
           </div>
         </DialogContent>

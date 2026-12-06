@@ -1,6 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { createAdminApi, type AdminCapability, type AdminModelGroup, type AdminModelGroupInput } from "../api/admin-api.ts";
+import {
+  createAdminApi,
+  type AdminCapability,
+  type AdminModelGroup,
+  type AdminModelGroupInput,
+  type AdminModelProfile,
+} from "../api/admin-api.ts";
 
 export type CapabilityChange = Partial<Pick<AdminCapability, "model_policy" | "allowed_models" | "group_id" | "skill_policy" | "can_upload_skill" | "material_quota_mb">> & {
   clear_material_quota?: boolean;
@@ -11,10 +17,90 @@ const CAPABILITIES_KEY = ["admin", "capabilities"] as const;
 const MODEL_GROUPS_KEY = ["admin", "model-groups"] as const;
 
 export const MODEL_POLICY_LABELS: Record<AdminCapability["model_policy"], string> = {
-  default: "按默认与分组",
+  default: "按角色与分组",
   allowlist: "仅限指定模型",
-  disabled: "关闭",
+  disabled: "禁用全部模型",
 };
+
+export interface AccountPermissionBadge {
+  label: string;
+  toneClass: "" | "is-grouped" | "is-custom" | "is-off";
+}
+
+export function accountPermissionBadge(
+  capability?: Pick<AdminCapability, "model_policy" | "group_name" | "allowed_models"> | null,
+): AccountPermissionBadge {
+  if (capability?.model_policy === "disabled") {
+    return { label: "模型已禁用", toneClass: "is-off" };
+  }
+  if (capability?.model_policy === "allowlist") {
+    return { label: `指定 ${capability.allowed_models?.length ?? 0} 个`, toneClass: "is-custom" };
+  }
+  if (capability?.group_name) {
+    return { label: capability.group_name, toneClass: "is-grouped" };
+  }
+  return { label: "默认开放", toneClass: "" };
+}
+
+export interface EffectiveModelPreview {
+  profile_id: string;
+  label: string;
+  source: string;
+}
+
+export interface AccountModelPreviewSummary {
+  active: EffectiveModelPreview[];
+  inactiveMatching: { profile_id: string; label: string }[];
+}
+
+function matchesPolicyScope(
+  accountRole: string,
+  capability: Pick<AdminCapability, "model_policy" | "allowed_models" | "group_allowed_models">,
+  model: Pick<AdminModelProfile, "profile_id" | "access_scope">,
+  activeSet: Set<string>,
+  groupSet: Set<string>,
+): boolean {
+  if (model.access_scope === "admin_only") return accountRole === "admin";
+  if (capability.model_policy === "allowlist") return activeSet.has(model.profile_id);
+  if (model.access_scope === "allowlist") {
+    return accountRole === "admin" || groupSet.has(model.profile_id) || activeSet.has(model.profile_id);
+  }
+  return true;
+}
+
+export function summarizeAccountModelPreview(
+  accountRole: string,
+  capability: Pick<AdminCapability, "model_policy" | "allowed_models" | "group_allowed_models"> | undefined,
+  models: Array<Pick<AdminModelProfile, "profile_id" | "label" | "enabled" | "access_scope">>,
+  overrideChecked?: string[] | null,
+): AccountModelPreviewSummary {
+  if (!capability || capability.model_policy === "disabled") {
+    return { active: [], inactiveMatching: [] };
+  }
+  const activeSet = new Set(overrideChecked ?? capability.allowed_models);
+  const groupSet = new Set(capability.group_allowed_models ?? []);
+  const active: EffectiveModelPreview[] = [];
+  const inactiveMatching: { profile_id: string; label: string }[] = [];
+
+  for (const model of models) {
+    if (!matchesPolicyScope(accountRole, capability, model, activeSet, groupSet)) continue;
+    if (!model.enabled) {
+      inactiveMatching.push({ profile_id: model.profile_id, label: model.label });
+      continue;
+    }
+    const source = model.access_scope === "all"
+      ? "默认开放"
+      : capability.model_policy === "allowlist"
+        ? "指定"
+        : groupSet.has(model.profile_id)
+          ? "分组授权"
+          : accountRole === "admin"
+            ? "管理员"
+            : "特例";
+    active.push({ profile_id: model.profile_id, label: model.label, source });
+  }
+  return { active, inactiveMatching };
+}
 
 export const SKILL_POLICY_LABELS: Record<AdminCapability["skill_policy"], string> = {
   default: "全部技能",

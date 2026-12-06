@@ -17,6 +17,7 @@ from backend.adapters.parsing.adapters.common import (
     material_name,
     unit_id,
 )
+from backend.adapters.parsing.canonicalize import decode_text_bytes
 
 
 class TextParser:
@@ -40,12 +41,7 @@ class TextParser:
             raw = path.read_bytes()
             if len(raw) > self.settings.max_file_bytes:
                 raise ValueError("file_too_large")
-            try:
-                text = raw.decode("utf-8-sig")
-                decode_errors = False
-            except UnicodeDecodeError:
-                text = raw.decode("utf-8-sig", errors="replace")
-                decode_errors = True
+            text, decode_errors = decode_text_bytes(raw)
             units = []
             # Structural paragraphs with exact source character ranges. A very
             # long paragraph stays intact in storage; the reader can seek within.

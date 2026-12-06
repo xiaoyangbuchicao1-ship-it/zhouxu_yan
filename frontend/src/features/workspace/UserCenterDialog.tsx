@@ -76,14 +76,18 @@ export function UserCenterDialog({
   const [cmdContent, setCmdContent] = useState("");
   const [savingCmd, setSavingCmd] = useState(false);
   const wasOpenRef = useRef(false);
+  const memoryDirty = useRef({ enabled: false, text: false });
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setTab(initialTab);
       setStatusMessage("");
       setErrorMessage("");
-      setMemoryEnabled(preferences.memory_enabled);
-      setMemoryText(preferences.memory_text);
+      memoryDirty.current = { enabled: false, text: false };
+    }
+    if (open) {
+      if (!memoryDirty.current.enabled) setMemoryEnabled(preferences.memory_enabled);
+      if (!memoryDirty.current.text) setMemoryText(preferences.memory_text);
     }
     wasOpenRef.current = open;
   }, [open, initialTab, preferences.memory_enabled, preferences.memory_text]);
@@ -99,11 +103,31 @@ export function UserCenterDialog({
   }
 
   async function saveMemory(nextEnabled = memoryEnabled, nextText = memoryText) {
+    if (savingMemory || preferencesUnavailable) return;
     setSavingMemory(true);
     try {
       await onSavePreferences({ memory_enabled: nextEnabled, memory_text: nextText });
       flashStatus("长期记忆设置已保存。");
     } catch (error) {
+      flashError(error);
+    } finally {
+      setSavingMemory(false);
+    }
+  }
+
+  async function toggleMemory(checked: boolean) {
+    if (savingMemory || preferencesUnavailable) return;
+    const previous = memoryEnabled;
+    const wasDirty = memoryDirty.current.enabled;
+    memoryDirty.current.enabled = true;
+    setMemoryEnabled(checked);
+    setSavingMemory(true);
+    try {
+      await onSavePreferences({ memory_enabled: checked });
+      flashStatus(checked ? "长期记忆已启用。" : "长期记忆已关闭。");
+    } catch (error) {
+      memoryDirty.current.enabled = wasDirty;
+      setMemoryEnabled(previous);
       flashError(error);
     } finally {
       setSavingMemory(false);
@@ -236,13 +260,8 @@ export function UserCenterDialog({
                       id="uc-memory-enabled"
                       aria-label="启用长期记忆"
                       checked={memoryEnabled}
-                      disabled={preferencesUnavailable}
-                      onCheckedChange={(checked) => {
-                        setMemoryEnabled(checked);
-                        void onSavePreferences({ memory_enabled: checked })
-                          .then(() => flashStatus(checked ? "长期记忆已启用。" : "长期记忆已关闭。"))
-                          .catch(flashError);
-                      }}
+                      disabled={preferencesUnavailable || savingMemory}
+                      onCheckedChange={(checked) => void toggleMemory(checked)}
                     />
                   </div>
                 </div>
@@ -255,7 +274,7 @@ export function UserCenterDialog({
                     rows={5}
                     maxLength={1200}
                     value={memoryText}
-                    onChange={(e) => setMemoryText(e.target.value)}
+                    onChange={(e) => { memoryDirty.current.text = true; setMemoryText(e.target.value); }}
                     placeholder="例如：我是海商法研究与航运合规从业者，回答优先写适用条款与裁判要点，避免泛泛背景介绍。"
                   />
                   {preferencesUnavailable && (

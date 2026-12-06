@@ -19,19 +19,19 @@ const Contact = () => {
 
   // GSAP marquee
   useEffect(() => {
+    let animation: gsap.core.Tween | null = null;
     const timeout = setTimeout(() => {
       if (!marqueeRef.current) return;
       const inner = marqueeRef.current.querySelector(".marquee-inner") as HTMLElement;
       if (!inner) return;
-      const anim = gsap.to(inner, {
+      animation = gsap.to(inner, {
         xPercent: -50,
         duration: 40,
         ease: "none",
         repeat: -1,
       });
-      return () => anim.kill();
     }, 100);
-    return () => clearTimeout(timeout);
+    return () => { clearTimeout(timeout); animation?.kill(); };
   }, []);
 
   return (

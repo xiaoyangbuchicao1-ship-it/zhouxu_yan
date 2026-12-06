@@ -14,6 +14,7 @@ from urllib.parse import SplitResult, urlsplit
 import httpcore
 import httpx
 from httpcore._backends.auto import AutoBackend
+from httpcore._backends.sync import SyncBackend
 
 
 class EndpointPolicyError(ValueError):
@@ -273,18 +274,89 @@ class PinnedAsyncHTTPTransport(httpx.AsyncHTTPTransport):
         )
 
 
+class PinnedHTTPTransport(httpx.HTTPTransport):
+    """Synchronous counterpart used by the blocking vision adapter."""
+
+    def __init__(
+        self,
+        *,
+        allow_local: bool = False,
+        verify: ssl.SSLContext | str | bool = True,
+        cert=None,
+        trust_env: bool = False,
+        http1: bool = True,
+        http2: bool = False,
+        limits: httpx.Limits = httpx.Limits(),
+        socket_options=None,
+    ):
+        ssl_context = httpx._config.create_ssl_context(verify=verify, cert=cert, trust_env=trust_env)
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=ssl_context,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+            http1=http1,
+            http2=http2,
+            retries=0,
+            socket_options=socket_options,
+            network_backend=_PinnedSyncNetworkBackend(allow_local=allow_local),
+        )
+
+
+class _PinnedSyncNetworkBackend(httpcore.NetworkBackend):
+    def __init__(self, *, allow_local: bool = False):
+        self.allow_local = allow_local
+        self._inner = SyncBackend()
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        normalized = host.lower().rstrip(".")
+        try:
+            literal = _parse_address(normalized)
+            pinned_ip = str(literal)
+            validate_resolved_addresses([pinned_ip], allow_local=self.allow_local, host=normalized)
+        except EndpointPolicyError:
+            try:
+                resolved = [info[4][0] for info in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
+            except OSError as exc:
+                raise EndpointPolicyError("endpoint_dns_failed") from exc
+            validated = validate_resolved_addresses(
+                dict.fromkeys(resolved),
+                allow_local=self.allow_local,
+                host=normalized,
+                allow_fake_ip=fake_ip_proxy_enabled(),
+            )
+            pinned_ip = validated[0]
+        return self._inner.connect_tcp(
+            pinned_ip,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+
+    def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise EndpointPolicyError("endpoint_unix_socket_blocked")
+
+
 def pinned_async_transport(*, allow_local: bool | None = None) -> httpx.AsyncBaseTransport:
     enabled = local_model_hosts_enabled() if allow_local is None else allow_local
     return PinnedAsyncHTTPTransport(allow_local=enabled)
 
 
+def pinned_transport(*, allow_local: bool | None = None) -> httpx.BaseTransport:
+    enabled = local_model_hosts_enabled() if allow_local is None else allow_local
+    return PinnedHTTPTransport(allow_local=enabled)
+
+
 __all__ = [
     "EndpointPolicyError",
     "PinnedAsyncHTTPTransport",
+    "PinnedHTTPTransport",
     "PinnedAsyncNetworkBackend",
     "ValidatedEndpoint",
     "local_model_hosts_enabled",
     "pinned_async_transport",
+    "pinned_transport",
     "validate_model_endpoint",
     "validate_resolved_addresses",
 ]

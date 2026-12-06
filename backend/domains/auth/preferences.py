@@ -8,6 +8,7 @@ import secrets
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from backend.adapters.storage.orm_models import (
     AccountCapabilityGrantModel,
@@ -49,7 +50,7 @@ DEFAULT_STARTER_COMMANDS: tuple[dict[str, str | None], ...] = (
     {
         "trigger": "paper",
         "title": "海事法学论文双链路成稿",
-        "content": "请围绕以下选题撰写规范海事法学论文，明确论点结构与权威文献/法条出处，并生成 PDF 与 Word 交付件：",
+        "content": "请围绕以下选题撰写规范海事法学论文，写作前必须分别调用 information_card_search（论文库）、dynamic_rag_search（法规库）、search_cases（案例库）建证，核实文献/法条/判例出处，并生成 PDF 与 Word 交付件：",
         "mode_hint": "work",
     },
 )
@@ -103,23 +104,28 @@ class AccountPreferenceService:
         }
 
     def _ensure_pref_row(self, session, account_id: str) -> UserPreferenceModel:
+        values = {
+            "account_id": account_id,
+            "default_mode": "chat",
+            "default_thinking_mode": "none",
+            "concise_process": False,
+            "compact_density": False,
+            "reduced_motion": False,
+            "completion_sound_enabled": True,
+            "memory_enabled": False,
+            "memory_text": "",
+            "commands_seeded": False,
+            "updated_at": self._now(),
+        }
+        session.execute(
+            sqlite_insert(UserPreferenceModel)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=[UserPreferenceModel.account_id])
+        )
+        session.flush()
         row = session.get(UserPreferenceModel, account_id)
         if row is None:
-            row = UserPreferenceModel(
-                account_id=account_id,
-                default_mode="chat",
-                default_thinking_mode="none",
-                concise_process=False,
-                compact_density=False,
-                reduced_motion=False,
-                completion_sound_enabled=True,
-                memory_enabled=False,
-                memory_text="",
-                commands_seeded=False,
-                updated_at=self._now(),
-            )
-            session.add(row)
-            session.flush()
+            raise AppError("preference_initialization_failed", status_code=503, recoverable=True)
         return row
 
     def get_preferences(self, account_id: str) -> dict:

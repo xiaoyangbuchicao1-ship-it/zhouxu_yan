@@ -114,6 +114,7 @@ context_compaction = "整理上下文继续处理"
 # Material parsing is bounded by configuration; parsers never silently read an
 # unbounded upload or web response.
 max_file_bytes = 31457280
+max_uncompressed_bytes = 134217728
 storage_root = "data/files/originals"
 preview_chars = 6000
 overview_units = 24
@@ -148,9 +149,14 @@ ocr_enabled = true
 ocr_language = "chi_sim+eng"
 vision_assist_enabled = true
 vision_assist_timeout_seconds = 25.0
+vision_assist_allowed_families = ["deepseek", "gpt"]
+pdf_ocr_min_page_chars = 20
+pdf_ocr_max_pages = 20
 cache_root = "data/files/derived/materials"
 table_rows_per_block = 40
 mineru_enabled = false
+mineru_mode = "remote"
+mineru_endpoint = ""
 mineru_version = "4.1.4"
 mineru_tier = "standard"
 mineru_runtime_ready = false

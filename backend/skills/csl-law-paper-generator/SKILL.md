@@ -14,6 +14,7 @@ description: 专门撰写并编译符合中国法学核心期刊（尤其是《�
 
 ### 1. 工具与语料检索优先级（按运行时自动适配）
 - **舟序工作台环境（已注入内置工具时）**：
+  - **三库前置建证**：写正文前必须分别调用 `information_card_search`（论文库）、`dynamic_rag_search`（法规库）、`search_cases`（案例库）至少一次，不能以联网或单库检索替代其余库；工具未开放或无命中时如实记录证据边界，禁止伪造来源或反复空查。
   1. **研究方法约束**：先按选题调用 `capability_card_select` / `capability_card_read` 获取候选方法卡的步骤与停止条件（无匹配则跳过，绝不硬套无关方法卡）。
   2. **期刊论文与学说**：调用 `information_card_search` / `information_card_read` 检索已核验论文卡片，提取真实作者、发表年份/卷期线索与核心论述；若卡片未命中、信息不足或缺少连续期刊页码，以及核对国际公约、IMO/WTO/EU/OFAC 规则或域外法院裁判原文时，应主动调用 `web_search` 与 `web_read` 获取并精读公开权威正文（不能只停留在搜索摘要）。
   3. **实定法与版本核对**：调用 `dynamic_rag_search`，显式区分 `version_scope`（`current` / `historical` / `all`），逐条核对现行法、旧法及修订草案的精确条号与原文表述，**严禁凭记忆猜条号或臆断“首次设立”**。

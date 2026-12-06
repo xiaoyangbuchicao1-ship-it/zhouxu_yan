@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Header, Request
 
 from backend.adapters.email.resend import send_verification_email
@@ -65,7 +67,7 @@ async def auth_config(request: Request):
 
 @router.post("/auth/captcha/challenge", response_model=CaptchaChallengeResponse)
 async def auth_captcha_challenge(request: Request):
-    ch = GLOBAL_CAPTCHA.create_challenge(client_ip=client_ip(request))
+    ch = await asyncio.to_thread(GLOBAL_CAPTCHA.create_challenge, client_ip=client_ip(request))
     return CaptchaChallengeResponse(
         challenge_id=ch.challenge_id,
         bg_image=ch.bg_image,

@@ -86,7 +86,9 @@ class RuntimeMaintenanceService:
         with self.database.session() as session:
             known_convs = {_safe_part(cid) for cid in session.scalars(select(ConversationModel.id)).all()}
             active_convs = {_safe_part(cid) for cid in session.scalars(select(ConversationModel.id).join(ConversationRunModel, ConversationRunModel.conversation_id == ConversationModel.id).where(ConversationRunModel.status.in_(_ACTIVE_RUN_STATUSES))).all()}
-            known_mats = set(session.scalars(select(MaterialModel.id)).all())
+            materials = session.execute(select(MaterialModel.id, MaterialModel.checksum)).all()
+            known_mats = {mid for mid, _ in materials}
+            known_checksums = {checksum for _, checksum in materials if checksum}
             exp_sess = session.query(SessionModel).filter((SessionModel.expires_at < now_dt - timedelta(days=7)) | (SessionModel.revoked_at.is_not(None) & (SessionModel.revoked_at < now_dt - timedelta(days=30)))).count()
             exp_codes = session.query(EmailVerificationCodeModel).filter(EmailVerificationCodeModel.expires_at < now_dt - timedelta(days=1)).count()
 
@@ -134,7 +136,20 @@ class RuntimeMaintenanceService:
                 continue
             entries = [e for p in r.iterdir() if p.is_dir() for e in (p.iterdir() if kind == "orphan_original_material" else [p]) if e.is_dir()]
             for entry in entries:
-                if entry.name not in known_mats:
+                material_id = entry.name
+                if kind == "orphan_derived_material":
+                    try:
+                        metadata = json.loads((entry / "material.json").read_text(encoding="utf-8"))
+                        material_id = metadata["manifest"]["material_id"]
+                        if not isinstance(material_id, str) or not material_id:
+                            raise ValueError("missing_material_id")
+                        # Parsing is shared by content: another live upload may reuse this cache.
+                        if metadata["manifest"].get("content_fingerprint") in known_checksums:
+                            continue
+                    except (OSError, ValueError, KeyError, TypeError) as exc:
+                        _logger.warning("material_cache_owner_unknown path=%s err=%s", entry, exc)
+                        continue
+                if material_id not in known_mats:
                     try:
                         if now_ts - entry.stat().st_mtime > min_age:
                             targets.append((kind, entry, *_dir_size(entry)))
@@ -162,6 +177,12 @@ class RuntimeMaintenanceService:
             "last_cleanup_bytes": self._last_cleanup_bytes,
             "breakdown": [v for v in grouped.values() if v["items"] > 0 or v["bytes"] > 0],
         }
+
+    async def cleanup_preview_async(self) -> dict:
+        return await asyncio.to_thread(self.cleanup_preview)
+
+    async def run_cleanup_async(self, *, actor_id: str | None = None, reason: str = "manual") -> dict:
+        return await asyncio.to_thread(self.run_cleanup, actor_id=actor_id, reason=reason)
 
     def run_cleanup(self, *, actor_id: str | None = None, reason: str = "manual") -> dict:
         with self._lock:

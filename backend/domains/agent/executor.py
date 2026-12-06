@@ -10,6 +10,7 @@ from backend.contracts.events.streaming import visible_text
 from backend.contracts.harness.lifecycle import RunEnvelope
 from backend.contracts.modules.loop import RunInput, RunResult
 from backend.contracts.modules.memory import MemoryRecord
+from backend.core.errors import AppError
 from backend.domains.agent.control import RunControl
 from backend.domains.agent.kernel import Harness
 
@@ -84,10 +85,29 @@ class HarnessRunExecutor:
                 raise RuntimeError("material_service_unavailable")
             if run.account_id is None:
                 raise RuntimeError("material_account_identity_required")
-            rk: dict[str, Any] = {"account_id": run.account_id, "session_id": run.session_id, "material_ids": value.material_ids}
-            if run.conversation_id is not None:
-                rk["conversation_id"] = run.conversation_id
-            value = value.model_copy(update={"materials": self._material_service.resolve(**rk), "material_ids": []})
+            resolved_materials = []
+            missing_materials = []
+            for material_id in value.material_ids:
+                rk: dict[str, Any] = {
+                    "account_id": run.account_id,
+                    "session_id": run.session_id,
+                    "material_ids": [material_id],
+                }
+                if run.conversation_id is not None:
+                    rk["conversation_id"] = run.conversation_id
+                try:
+                    resolved_materials.extend(self._material_service.resolve(**rk))
+                except AppError as exc:
+                    if exc.code != "material_unavailable":
+                        raise
+                    missing_materials.append(material_id)
+            if missing_materials:
+                guidance = list(recovery.get("continuation_guidance", []))
+                notice = "历史任务引用的附件已删除或解绑，已跳过不可用附件；如需继续，请重新上传并绑定。"
+                if notice not in guidance:
+                    guidance.append(notice)
+                recovery["continuation_guidance"] = guidance[-8:]
+            value = value.model_copy(update={"materials": resolved_materials, "material_ids": []})
         if run.answers:
             facts = dict(value.facts)
             facts[self._answer_fact_key] = dict(run.answers)

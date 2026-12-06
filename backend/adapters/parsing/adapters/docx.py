@@ -15,10 +15,13 @@ from backend.contracts.modules.materials import (
     ParsedMaterial,
 )
 from backend.adapters.parsing.adapters.common import (
+    ZipByteBudget,
     infer_media_type,
     local_path,
     material_id,
     material_name,
+    read_zip_member_limited,
+    validate_zip_archive,
     unit_id,
 )
 
@@ -46,12 +49,17 @@ class DocxParser:
             from docx.text.paragraph import Paragraph
 
             path = local_path(material)
+            validate_zip_archive(
+                path,
+                total_limit=self.settings.max_uncompressed_bytes,
+                member_limit=self.settings.max_uncompressed_bytes,
+            )
             document = Document(str(path))
             from backend.adapters.parsing.adapters.word_numbering import (
                 WordNumbering,
             )
             numbering = WordNumbering(document)
-            revision_markers = _revision_markers(path)
+            revision_markers = _revision_markers(path, self.settings.max_uncompressed_bytes)
             units: list[MaterialUnit] = []
             complex_containers = []
             paragraph_index = table_index = 0
@@ -130,6 +138,10 @@ class DocxParser:
                 ):
                     complex_containers.append(tag)
             # Notes have reliable part/ID locations, not invented rendered pages.
+            zip_budget = ZipByteBudget(
+                total_limit=self.settings.max_uncompressed_bytes,
+                member_limit=self.settings.max_uncompressed_bytes,
+            )
             with ZipFile(path) as archive:
                 for member in archive.namelist():
                     if not re.fullmatch(
@@ -138,7 +150,7 @@ class DocxParser:
                     ):
                         continue
                     part = Path(member).stem
-                    xml = ElementTree.fromstring(archive.read(member))
+                    xml = ElementTree.fromstring(read_zip_member_limited(archive, archive.getinfo(member), zip_budget))
                     for index, node in enumerate(xml, 1):
                         paragraphs = (
                             [node]
@@ -169,7 +181,7 @@ class DocxParser:
                 for member in archive.namelist():
                     if not member.startswith("word/media/") or member.endswith("/"):
                         continue
-                    payload = archive.read(member)
+                    payload = read_zip_member_limited(archive, archive.getinfo(member), zip_budget)
                     asset = (
                         "images/"
                         + hashlib.sha256(payload).hexdigest()
@@ -238,12 +250,13 @@ class DocxParser:
             )
 
 
-def _revision_markers(path) -> list[str]:
+def _revision_markers(path, max_bytes: int) -> list[str]:
     markers: list[str] = []
     try:
         with ZipFile(path) as archive:
             names = set(archive.namelist())
-            xml = archive.read("word/document.xml").decode("utf-8", errors="ignore")
+            budget = ZipByteBudget(total_limit=max_bytes, member_limit=max_bytes)
+            xml = read_zip_member_limited(archive, archive.getinfo("word/document.xml"), budget).decode("utf-8", errors="ignore")
             if "<w:ins" in xml or "<w:del" in xml:
                 markers.append("tracked_changes")
             if "word/comments.xml" in names:

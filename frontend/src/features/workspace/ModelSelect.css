@@ -25,4 +25,15 @@
 .ws-model-option-copy { display: grid; gap: 1px; min-width: 0; }
 .ws-model-option-copy > span { overflow: hidden; text-overflow: ellipsis; }
 .ws-model-option-copy small { color: var(--ws-muted); font-size: 10px; }
+.ws-model-empty {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+  font-size: 12px;
+  white-space: nowrap;
+}
 @media (max-width: 560px) { .ws-model-trigger { width: 150px; } }

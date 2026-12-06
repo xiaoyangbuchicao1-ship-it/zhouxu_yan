@@ -29,7 +29,7 @@ export interface Material { id: string; filename: string; status: string; size_b
 export interface Resource extends Material { chunk_count?: number; conversation_count?: number; created_at: string; updated_at: string; }
 export interface Passage { id: string; ordinal: number; locator?: string; heading_path?: string[] | string; text: string; enabled?: boolean; }
 export interface RunStage { id: string; label: string; elapsed_ms: number | null; active: boolean; details: string[]; }
-export interface Activity { id: string; stage: string; status: string; label: string; detail?: string; }
+export interface Activity { id: string; stage: string; status: string; label: string; detail?: string; round?: number; }
 export interface SourceReference {
   source_id: string;
   kind: "law" | "case" | "paper" | "web";
@@ -290,13 +290,13 @@ export function workbenchApi(token: string, lifetime?: AbortSignal) {
           else if (event.type === "stream") {
             const e = event.event; const baseEvent = { run_id: e.run_id, sequence: Number(e.sequence || 0) };
             if (e.type === "delta" || e.type === "answer") onEvent({ ...baseEvent, type: e.type, text: e.text || "" });
-            else if (e.type === "progress") onEvent({ ...baseEvent, type: "progress", activity: { id: `${e.run_id}:${e.stage || "progress"}`, stage: e.stage || "run", status: "running", label: e.label || "正在处理" } });
+            else if (e.type === "progress") onEvent({ ...baseEvent, type: "progress", activity: { id: `${e.run_id}:${e.stage || "progress"}`, stage: e.stage || "run", status: "running", label: e.label || "正在处理", detail: e.detail, round: e.round } });
             else if (e.type === "error") onEvent({ ...baseEvent, type: "error", message: streamErrorMessage(e.error?.message) });
             else if (e.type === "done") onEvent({ ...baseEvent, type: "done", text: e.text || "", run: e.run || null });
           } else if (["delta", "answer", "progress", "done", "error"].includes(event.type)) {
             const baseEvent = { run_id: event.run_id, sequence };
             if (event.type === "delta" || event.type === "answer") onEvent({ ...baseEvent, type: event.type, text: event.text || "" });
-            else if (event.type === "progress") onEvent({ ...baseEvent, type: "progress", activity: { id: `${event.run_id}:${event.stage || "progress"}`, stage: event.stage || "run", status: "running", label: event.label || "正在处理" } });
+            else if (event.type === "progress") onEvent({ ...baseEvent, type: "progress", activity: { id: `${event.run_id}:${event.stage || "progress"}`, stage: event.stage || "run", status: "running", label: event.label || "正在处理", detail: event.detail, round: event.round } });
             else if (event.type === "done") onEvent({ ...baseEvent, type: "done", text: event.text || "", run: event.run || null });
             else onEvent({ ...baseEvent, type: "error", message: streamErrorMessage(event.error?.message) });
           }

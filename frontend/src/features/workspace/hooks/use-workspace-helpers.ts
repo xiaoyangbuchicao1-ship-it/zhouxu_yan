@@ -202,12 +202,11 @@ export function useConversationRuntimeSync(deps: {
   setCards: Dispatch<SetStateAction<Record<string, PendingTurn>>>;
   setNotice: Dispatch<SetStateAction<string>>;
   sequences: MutableRefObject<Record<string, number>>;
-  controllers: MutableRefObject<Record<string, AbortController>>;
   applyRun: (conversationId: string, run: RunEnvelope, materials?: Material[]) => Promise<void>;
   observe: (conversationId: string, runId: string) => void;
   report: (error: unknown) => void;
 }) {
-  const { id, api, turn, detailData, cards, setCards, setNotice, sequences, controllers, applyRun, observe, report } = deps;
+  const { id, api, turn, detailData, cards, setCards, setNotice, sequences, applyRun, observe, report } = deps;
 
   useEffect(() => {
     if (!id || !turn?.runId || !["running", "pausing"].includes(turn.status)) return;
@@ -258,9 +257,8 @@ export function useConversationRuntimeSync(deps: {
         }
       }
     }).catch((error) => { if (!controller.signal.aborted) report(error); });
-    return () => { controller.abort(); Object.values(controllers.current).forEach((c) => c.abort()); controllers.current = {}; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, applyRun, id, observe, report]);
+    return () => controller.abort();
+  }, [api, applyRun, detailData, id, observe, report, sequences, setCards, setNotice]);
 
   useEffect(() => {
     setCards((current) => {

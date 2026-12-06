@@ -64,7 +64,7 @@ def _json_dict(raw: str | None) -> dict:
         return {}
 
 
-def _prepare_upload_quota(request: Request, principal) -> int:
+def _prepare_upload_quota(request: Request, principal) -> int | None:
     db = require_state(request, "database")
     cfg = load_ops_config(db)
     quota_mb = cfg.material_quota_mb
@@ -72,8 +72,8 @@ def _prepare_upload_quota(request: Request, principal) -> int:
         grant = session.get(AccountCapabilityGrantModel, principal.id)
         if grant is not None and grant.material_quota_mb is not None:
             quota_mb = int(grant.material_quota_mb)
-    if quota_mb == 0:
-        raise AppError("material_quota_exceeded", status_code=413)
+    if quota_mb <= 0:
+        return None
     return quota_mb * 1024 * 1024
 
 
@@ -292,9 +292,25 @@ async def upload_library_material(request: Request, file: UploadFile = File(...)
 @router.get("/materials/{material_id}/download")
 async def download_workspace_material(material_id: str, request: Request, inline: bool = Query(default=False), principal=Depends(require_user)):
     rec, mat_input = require_state(request, "material_service").resolve_for_account(account_id=principal.id, material_id=material_id)
-    if inline:
-        return FileResponse(Path(mat_input.uri), media_type=rec.media_type or "application/octet-stream")
-    return FileResponse(Path(mat_input.uri), media_type=rec.media_type or "application/octet-stream", filename=rec.filename)
+    media_type = (rec.media_type or "application/octet-stream").split(";", 1)[0].strip().lower()
+    safe_inline_types = {"application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif"}
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+    }
+    if inline and media_type in safe_inline_types:
+        return FileResponse(
+            Path(mat_input.uri),
+            media_type=media_type,
+            content_disposition_type="inline",
+            headers=headers,
+        )
+    return FileResponse(
+        Path(mat_input.uri),
+        media_type=media_type,
+        filename=rec.filename,
+        headers=headers,
+    )
 
 
 @router.delete("/materials/{material_id}", status_code=204)

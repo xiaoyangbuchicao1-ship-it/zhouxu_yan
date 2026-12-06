@@ -3,10 +3,11 @@ import { Link } from "react-router-dom";
 import { MessagesSquare, Trash2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { createAdminApi, type AdminAccount, type AdminAccountUpdate, type AdminCapability } from "../api/admin-api";
-import { MODEL_POLICY_LABELS, SKILL_POLICY_LABELS, useCapabilities, useModelGroups } from "../lib/admin-capabilities";
+import { MODEL_POLICY_LABELS, SKILL_POLICY_LABELS, summarizeAccountModelPreview, useCapabilities, useModelGroups } from "../lib/admin-capabilities";
 import { accountConversationPath } from "../lib/admin-navigation";
 import { accountRoleLabel, accountStatusLabel } from "../lib/admin-ui";
 import { InitialLoading, InlineError, StatusPill } from "../AdminShared";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "../../../shared/ui/alert-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../../../shared/ui/select";
 import { SheetDescription, SheetTitle } from "../../../shared/ui/sheet";
 
@@ -129,6 +130,7 @@ export function AccountDetailDrawer({
   const [aliasNoteInput, setAliasNoteInput] = useState(account.alias_note ?? "");
   const [savingAlias, setSavingAlias] = useState(false);
   const [aliasError, setAliasError] = useState<string | null>(null);
+  const [confirmDisableModels, setConfirmDisableModels] = useState(false);
   const capability = capabilities.query.data?.accounts.find((item) => item.account_id === account.id);
   const models = useMemo(() => directory.data?.models ?? [], [directory.data]);
   const groups = modelGroups.groups;
@@ -138,35 +140,11 @@ export function AccountDetailDrawer({
   const draftChanged = draft !== null && capability !== undefined
     && (capability.model_policy !== "allowlist" || draft.length !== capability.allowed_models.length || draft.some((id) => !capability.allowed_models.includes(id)));
 
-  const effectivePreview = useMemo(() => {
-    if (!capability || capability.model_policy === "disabled") return [];
-    const activeSet = new Set(checked ?? capability.allowed_models);
-    const groupSet = new Set(capability.group_allowed_models ?? []);
-    return models
-      .filter((model) => {
-        if (!model.enabled) return false;
-        if (model.access_scope === "admin_only") return account.role === "admin";
-        if (capability.model_policy === "allowlist") return activeSet.has(model.profile_id);
-        if (model.access_scope === "allowlist") {
-          return account.role === "admin" || groupSet.has(model.profile_id) || activeSet.has(model.profile_id);
-        }
-        return true;
-      })
-      .map((model) => ({
-        profile_id: model.profile_id,
-        label: model.label,
-        source:
-          model.access_scope === "all"
-            ? "默认开放"
-            : capability.model_policy === "allowlist"
-              ? "指定"
-              : groupSet.has(model.profile_id)
-                ? "分组授权"
-                : account.role === "admin"
-                  ? "管理员"
-                  : "特例",
-      }));
-  }, [account.role, capability, checked, models]);
+  const modelPreview = useMemo(
+    () => summarizeAccountModelPreview(account.role, capability, models, checked),
+    [account.role, capability, checked, models],
+  );
+  const effectivePreview = modelPreview.active;
 
   function choosePolicy(policy: AdminCapability["model_policy"]) {
     if (!capability) return;
@@ -175,7 +153,12 @@ export function AccountDetailDrawer({
       return;
     }
     setDraft(null);
-    if (policy !== capability.model_policy) void capabilities.update(account.id, { model_policy: policy });
+    if (policy === capability.model_policy) return;
+    if (policy === "disabled") {
+      setConfirmDisableModels(true);
+      return;
+    }
+    void capabilities.update(account.id, { model_policy: policy });
   }
 
   function toggleModel(id: string) {
@@ -275,17 +258,23 @@ export function AccountDetailDrawer({
                 </div>
                 <div className="admin-segment" role="radiogroup" aria-label="可用模型">
                   {MODEL_POLICIES.map((policy) => (
-                    <button key={policy} type="button" role="radio" aria-checked={activePolicy === policy} className={activePolicy === policy ? "is-active" : ""} disabled={capabilities.saving} onClick={() => choosePolicy(policy)}>
+                    <button key={policy} type="button" role="radio" aria-checked={activePolicy === policy} className={activePolicy === policy ? (policy === "disabled" ? "is-active is-danger" : "is-active") : ""} disabled={capabilities.saving} onClick={() => choosePolicy(policy)}>
                       {MODEL_POLICY_LABELS[policy]}
                     </button>
                   ))}
                 </div>
                 <div className="admin-effective-models">
                   <span className="admin-drawer-note">当前生效可用模型（{effectivePreview.length} 个）：</span>
-                  {effectivePreview.length === 0 ? <p className="admin-drawer-note">暂无可用模型</p> : (
+                  {effectivePreview.length === 0 ? <p className="admin-drawer-note">{activePolicy === "disabled" ? "已禁用全部模型，工作台将提示暂无可用模型。" : "暂无可用模型"}</p> : (
                     <div className="admin-effective-pills">
                       {effectivePreview.map((item) => <span key={item.profile_id} className="admin-cc-badge">{item.label}<small>{item.source}</small></span>)}
                     </div>
+                  )}
+                  {modelPreview.inactiveMatching.length > 0 && (
+                    <p className="admin-drawer-note">
+                      另有 {modelPreview.inactiveMatching.length} 个关联模型尚未在「模型」页启用，开启后即可使用。
+                      <Link className="admin-inline-link" to="/admin/models">前往模型页启用</Link>
+                    </p>
                   )}
                 </div>
                 {checked && (
@@ -354,6 +343,26 @@ export function AccountDetailDrawer({
           </button>
         )}
       </footer>
+
+      <AlertDialog open={confirmDisableModels} onOpenChange={(next) => { if (!next) setConfirmDisableModels(false); }}>
+        <AlertDialogContent className="admin-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>禁用「{account.alias || account.display_name || account.email}」的全部模型？</AlertDialogTitle>
+            <AlertDialogDescription>
+              {account.role === "admin"
+                ? "该账户目前是管理员。禁用后对方在工作台将无法选择任何模型、也不能发起对话，确定继续吗？"
+                : "禁用后该账户在工作台将无法选择任何模型，也不能发起对话。"}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction className="admin-danger-button" onClick={() => {
+              setConfirmDisableModels(false);
+              void capabilities.update(account.id, { model_policy: "disabled" });
+            }}>确认禁用</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

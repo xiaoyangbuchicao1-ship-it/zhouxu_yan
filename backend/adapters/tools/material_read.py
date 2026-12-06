@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+from pydantic import ValidationError
+
 from backend.config.settings import Settings
 from backend.contracts.modules.loop import ActionRequest, ActionResult, ToolSpec
 from backend.contracts.modules.materials import MaterialReadInput
@@ -84,8 +86,10 @@ class MaterialReadTool:
                 },
                 session_summary={"status": "unavailable", "error": exc.error.code},
             )
-        except Exception:
+        except ValidationError:
             raise PortError(self.settings.error("invalid_arguments")) from None
+        except Exception as exc:
+            raise PortError(self.settings.error("material_processing_failed")) from exc
         return ActionResult(
             tool_name=request.input.tool_name,
             action_id=request.input.action_id,

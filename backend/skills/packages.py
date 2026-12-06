@@ -19,7 +19,9 @@ from pathlib import PurePosixPath
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+from backend.adapters.parsing.adapters.common import ZipByteBudget, read_zip_member_limited
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_PACKAGE_BYTES = 50 * 1024 * 1024
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_FILES = 500
@@ -87,7 +89,7 @@ def read_package(filename: str, data: bytes) -> SkillPackage:
     if not filename.lower().endswith(".zip"):
         raise PackageError("请上传 ZIP 格式的技能包")
     if len(data) > MAX_UPLOAD_BYTES:
-        raise PackageError("技能包不能超过 20 MB")
+        raise PackageError("技能包不能超过 50 MB")
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -96,7 +98,7 @@ def read_package(filename: str, data: bytes) -> SkillPackage:
         members = archive.infolist()
         if len(members) > MAX_FILES:
             raise PackageError("技能包文件过多，最多支持 500 项")
-        total = 0
+        budget = ZipByteBudget(total_limit=MAX_PACKAGE_BYTES, member_limit=MAX_FILE_BYTES)
         raw_files = {}
         for member in members:
             path = safe_resource_path(member.filename.rstrip("/") if member.is_dir() else member.filename)
@@ -105,14 +107,13 @@ def read_package(filename: str, data: bytes) -> SkillPackage:
                 raise PackageError("技能包不能包含链接或特殊文件")
             if member.is_dir():
                 continue
-            total += member.file_size
-            if member.file_size > MAX_FILE_BYTES or total > MAX_PACKAGE_BYTES:
+            if member.file_size > MAX_FILE_BYTES:
                 raise PackageError("技能包解压后过大：单文件最多 10 MB，总计最多 50 MB")
             if path in raw_files:
                 raise PackageError("技能包包含重名文件")
             try:
-                raw_files[path] = archive.read(member)
-            except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
+                raw_files[path] = read_zip_member_limited(archive, member, budget)
+            except (ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
                 raise PackageError("技能包文件损坏、已加密或压缩格式不支持") from exc
 
     roots = [path for path in raw_files if path == "SKILL.md" or (path.endswith("/SKILL.md") and path.count("/") == 1)]

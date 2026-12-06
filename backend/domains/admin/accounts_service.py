@@ -22,6 +22,7 @@ from backend.adapters.storage.orm_models import (
     MaterialModel,
     ModelAccessGroupModel,
     SessionModel,
+    SkillModel,
 )
 from backend.core.db import Database
 from backend.core.errors import AppError
@@ -122,13 +123,14 @@ class AdminAccountsService:
             return {"accounts": views, "query": query, "status": status, "role": role, "page": effective_page, "page_size": page_size, "total": total, "total_pages": total_pages}
 
     def overview_counts(self) -> dict:
+        since = _now() - timedelta(hours=24)
         with self.database.session() as session:
             return {
                 "total_accounts": int(session.scalar(select(func.count(AccountModel.id))) or 0),
                 "active_accounts": int(session.scalar(select(func.count(AccountModel.id)).where(AccountModel.status == "active")) or 0),
                 "disabled_accounts": int(session.scalar(select(func.count(AccountModel.id)).where(AccountModel.status == "disabled")) or 0),
                 "admin_accounts": int(session.scalar(select(func.count(AccountModel.id)).where(AccountModel.role == "admin")) or 0),
-                "audit_events": int(session.scalar(select(func.count(BusinessAuditModel.id))) or 0),
+                "audit_events": int(session.scalar(select(func.count(BusinessAuditModel.id)).where(BusinessAuditModel.created_at >= since)) or 0),
             }
 
     def account_emails(self, account_ids) -> dict[str, str]:
@@ -228,15 +230,16 @@ class AdminAccountsService:
                 raise AppError("account_has_active_runs", status_code=409)
             conv_ids = list(session.scalars(select(ConversationModel.id).where(ConversationModel.account_id == target.id)).all())
             mat_keys = list(session.scalars(select(MaterialModel.storage_key).where(MaterialModel.account_id == target.id)).all())
+            skills_deleted = int(session.scalar(select(func.count(SkillModel.id)).where(SkillModel.owner_id == target.id)) or 0)
             did, demail, dname, drole = target.id, target.email, target.display_name, target.role
             session.execute(delete(AdminAccountAliasModel).where(or_(AdminAccountAliasModel.admin_account_id == did, AdminAccountAliasModel.target_account_id == did)))
             session.execute(delete(BusinessAuditModel).where(BusinessAuditModel.actor_id == did))
             session.execute(update(BusinessAuditModel).where(BusinessAuditModel.target_account_id == did).values(target_account_id=None))
             session.delete(target)
             session.flush()
-            add_audit_event(session, actor_id=actor.id, target_account_id=None, action="account.deleted", resource_type="account", resource_id=did, details={"email": demail, "display_name": dname, "role": drole, "conversations_deleted": len(conv_ids), "materials_deleted": len(mat_keys), "forced": bool(force), "active_runs_terminated": int(active_runs)})
+            add_audit_event(session, actor_id=actor.id, target_account_id=None, action="account.deleted", resource_type="account", resource_id=did, details={"email": demail, "display_name": dname, "role": drole, "conversations_deleted": len(conv_ids), "materials_deleted": len(mat_keys), "skills_deleted": skills_deleted, "forced": bool(force), "active_runs_terminated": int(active_runs)})
             session.commit()
-            return {"account_id": did, "email": demail, "conversation_ids": conv_ids, "material_storage_keys": mat_keys, "active_runs_terminated": int(active_runs)}
+            return {"account_id": did, "email": demail, "conversation_ids": conv_ids, "material_storage_keys": mat_keys, "skills_deleted": skills_deleted, "active_runs_terminated": int(active_runs)}
 
     def list_capabilities(self) -> list[dict]:
         with self.database.session() as session:

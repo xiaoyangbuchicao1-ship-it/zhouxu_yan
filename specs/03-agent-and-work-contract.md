@@ -62,8 +62,36 @@
 - **WHEN** `information_card_search` 带 `topics` 过滤而命中 0 条
 - **THEN** 工具自动去掉 `topics` 再检索一次，返回结果带 `filters_relaxed: ["topics"]` 与说明 `notice`；放宽后仍为 0 时如实返回空；带 `topics` 且有命中时行为不变。工具描述写明 `topics` 取值须来自论文卡既有标签，不确定时省略。
 
+### Requirement C13: 论文三库前置建证与可用工具门禁
+- **WHEN** `/paper` 指令或 `csl-law-paper-generator` 被激活
+- **THEN** 运行指引明确要求在写作前分别调用 `information_card_search`、`dynamic_rag_search`、`search_cases`；逐一检查这三个只读工具，若当前仍在 `available_tools` 中开放且当前 Run 累计调用数为 0，交付门禁必须阻塞并要求至少补查一次；空命中/调用失败也属于真实尝试，不得要求无限重查；工具未开放、测试禁用或已进入收口阶段时不因缺少该调用阻塞；原有写入及编译成功门禁保持不变。
+
+### Requirement C6（补充）: 进度流与快照保留细分阶段
+- **WHEN** 工具发出 `{stage, label, round, detail}` 进度事件
+- **THEN** NDJSON 流完整透传 `round`/`detail`，快照覆盖技能读取、材料读取/搜索、法规/案例/论文/联网检索与原文读取、文件写入/编译、执行和通用工具阶段；刷新页面不得丢失已有细分阶段及结果说明。
+
 ### Requirement C7（补充）: 交付文件只在终态出现，正文不带死链
 - **WHEN** Run 仍处于 `queued` / `running` / `pausing` / `waiting_user`（即使中途已编译出 `paper.pdf` / `paper.docx`）
 - **THEN** 前端不展示"交付文件"卡片；仅 `succeeded` / `paused` / `failed` 时展示，下载与预览一律走交付文件接口。
+
+### Requirement C14: 插话材料校验与流式序列权威性
+- **WHEN** 工作台以 `dispatch_mode = "steer"` 提交附加材料
+- **THEN** 服务端在调度原 Run 前用当前账号与会话校验 `attached_material_ids`，他人材料或不存在材料一律拒绝。
+- **WHEN** EventHub 写入新的 NDJSON 流事件
+- **THEN** 调度器内存快照、热账 `run_checkpoints`、稳账 `conversation_runs` 的 `last_sequence` 同步不小于该事件序列；重连快照比较 `last_sequence >= lastSeenSequence` 不得因快照滞后重复发送旧事件。
 - **WHEN** 模型正文包含 `sandbox:`、`file:` 协议的 Markdown 链接（路径已被脱敏，指向不存在）
 - **THEN** 公开正文将其还原为纯文本（保留链接文字），不得留下可点击的死链。
+
+### Requirement C15: EventHub 唤醒与续传不变
+- **WHEN** NDJSON 流等待新事件且 `after_sequence` 已设置
+- **THEN** 连接由 `EventHub` 事件唤醒，只有低频心跳触发兜底检查；新事件仍按严格递增 sequence 补发，断流重连不得丢失或重复事件。
+
+### Requirement C16: 解析单飞与阻塞任务移出事件循环
+- **WHEN** 多个请求同时解析同一份材料
+- **THEN** 先查磁盘缓存，再仅对同一缓存键持有 SingleFlight 锁；不同材料可并行，且同一材料只触发一次真实解析。大文件哈希、验证码绘图和维护扫描不得阻塞 asyncio 事件循环。
+
+### Requirement C17: 默认全局运行并发上限与满载繁忙提示
+- **WHEN** 未通过 `ZHOUXU_MAX_CONCURRENT_RUNS` 或构造函数显式覆写并发数时
+- **THEN** `RunScheduler` 默认将全局同时运行上限设为 `24`（`chat` 与 `work` 共享同一全局信号量）；显式传入或环境变量设为正整数时按配置生效，`0` 表示不设限。
+- **WHEN** 全局并发槽位已满（`_global_semaphore.locked()` 为真），新提交的跨窗口任务需等待可用并发槽位时
+- **THEN** 调度器通过 `RunCoordinator` + `EventHub` 向该任务流推送 `stage = "server_busy"`（`label = "服务器繁忙，请稍后再试"`）并同步写入快照阶段映射；工作台前端 `RunProgress` 直接渲染为「服务器繁忙，请稍后再试」，直到获得槽位后被后续执行阶段替换。

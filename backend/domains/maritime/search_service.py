@@ -142,7 +142,9 @@ class MaritimeSearchService:
         raise AppError("invalid_search_kind", "不支持的检索类型。", status_code=422)
 
     async def _search_laws(self, query: str, *, current_only: bool, limit: int) -> dict:
-        filters = [{"term": {"is_current": True}}] if current_only else []
+        filters = [{"term": {"kind": "article"}}]
+        if current_only:
+            filters.append({"term": {"is_current": True}})
         hits = await self.law_retriever._search(
             {
                 "size": min(max(limit * 3, limit), 30),
@@ -163,7 +165,11 @@ class MaritimeSearchService:
             article_no = str(src.get("article_no") or "").strip()
             version_date = src.get("version_date") or None
             sid = law_source_id(doc_name, article_no, version_date) if (doc_name and article_no) else None
-            locator = article_no or src.get("section_path")
+            raw_locator = article_no or src.get("section_path") or ""
+            if isinstance(raw_locator, list):
+                locator = " / ".join(str(part).strip() for part in raw_locator if str(part).strip())
+            else:
+                locator = str(raw_locator)
             items.append(
                 {
                     "id": cid,

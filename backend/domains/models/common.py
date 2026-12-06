@@ -29,6 +29,7 @@ from backend.adapters.storage.orm_models import (
     ProviderRevisionModel,
 )
 from backend.config.settings import load_key, load_settings
+from backend.contracts.model_profiles import ModelCapabilityFlags
 from backend.core.errors import AppError
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
@@ -189,10 +190,9 @@ def validate_capabilities(value) -> dict:
     if not isinstance(value, dict) or any(not isinstance(key, str) for key in value):
         raise AppError("capabilities_invalid", status_code=422)
     try:
-        json.dumps(value)
+        return ModelCapabilityFlags.model_validate(value).model_dump(exclude_unset=True)
     except (TypeError, ValueError):
         raise AppError("capabilities_invalid", status_code=422) from None
-    return value
 
 
 def validate_sort_order(value) -> int:
@@ -268,7 +268,7 @@ def profile_facts(profile: ModelProfileModel) -> dict:
         "max_output_tokens": profile.max_output_tokens,
         "thinking_modes": json.loads(profile.thinking_modes_json),
         "default_thinking": profile.default_thinking,
-        "capabilities": json.loads(profile.capabilities_json or "{}"),
+        "capabilities": validate_capabilities(json.loads(profile.capabilities_json or "{}")),
         "access_scope": profile.access_scope,
         "source": profile.source,
         "checked_on": profile.checked_on,
@@ -329,7 +329,7 @@ def profile_view(profile: ModelProfileModel, provider: ModelProviderModel) -> di
         "max_output_tokens": profile.max_output_tokens,
         "thinking_modes": json.loads(profile.thinking_modes_json),
         "default_thinking": profile.default_thinking,
-        "capabilities": json.loads(profile.capabilities_json or "{}"),
+        "capabilities": validate_capabilities(json.loads(profile.capabilities_json or "{}")),
         "enabled": profile.enabled,
         "access_scope": profile.access_scope,
         "is_default": profile.is_default,

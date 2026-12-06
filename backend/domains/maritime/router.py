@@ -35,7 +35,7 @@ async def _authorized_artifact(request: Request, user, run_id: str, artifact_id:
         run = await coordinator.scheduler.get_run(session_id=conversation_id, run_id=run_id)
     except SchedulerCommandError:
         raise AppError("run_not_found", status_code=404) from None
-    if run.account_id != user.id or run.conversation_id != conversation_id or run.status != "succeeded":
+    if run.account_id != user.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "paused", "failed"}:
         raise AppError("run_not_found", status_code=404)
     raw = run.execution_state.get("artifacts", []) if isinstance(run.execution_state, dict) else []
     selected = next((i for i in raw if isinstance(i, dict) and i.get("artifact_id") == artifact_id), None)
@@ -130,7 +130,7 @@ async def import_skill_package(request: Request, file: UploadFile = File(...), u
     filename = file.filename or "skill.zip"
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
-        raise AppError("skill_package_too_large", "技能包不能超过 20 MB", status_code=413)
+        raise AppError("skill_package_too_large", "技能包不能超过 50 MB", status_code=413)
     return svc.import_skill_package(user.id, filename, data)
 
 

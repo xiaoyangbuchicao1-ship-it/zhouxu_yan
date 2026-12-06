@@ -128,6 +128,7 @@ if _CSL_SKILL_PATH.is_file():
         metadata={
             "requires_work_mode": True,
             "required_tools": ["write", "paper_compile"],
+            "preflight_tools": ["information_card_search", "dynamic_rag_search", "search_cases"],
             "supersedes": ["maritime-paper-research"],
         },
         compatible_versions=("3.5",),
@@ -137,7 +138,7 @@ if _CSL_SKILL_PATH.is_file():
         runtime_instructions=(
             "舟序运行适配：若工作区 inputs/ 已挂载用户初稿，先用 read 读取 inputs/ 下的 .md 全文并提取标题、作者、单位、基金与既有引注，"
             "初稿已有或可用常规占位表达的字段严禁向用户追问。按选题调用 capability_card_select 与 capability_card_read（无匹配方法时跳过），"
-            "并用 information_card_search/read、法规、案例与必要的联网工具在 3~5 轮并发检索内完成核心依据核实，避免过度分散检索。包内引注指南可通过 read_skill 的 resource 参数读取。"
+            "写作前必须分别调用 information_card_search（论文库）、dynamic_rag_search（法规库）、search_cases（案例库）至少一次；三库均须建证，不能只查法规或联网。按需读取原文，在 3~5 轮并发检索内完成核心依据核实，避免过度分散检索。工具未开放或无命中时如实说明证据边界，不得虚构。包内引注指南可通过 read_skill 的 resource 参数读取。"
             "完成核实后立即转入撰写：长篇 .typ 源稿请先用 write 创建头部与前半部分，再用 write(..., append=true) 分 2~3 次按章节追加，每次写入控制在 3500~5500 汉字以免单次输出过长截断；写完后立即调用 paper_compile(source_path=相对路径)。"
             "只有双端编译成功才能交付 PDF 和 Word；错误信息可用于局部 edit 修正源稿后重新编译。"
             "引注铁律：新增文献/法条/判例引注必须核实原文与页码；对用户上传初稿中既有引注，若因外网限制暂未抓到外文判决或国际组织决议全文，必须完整保留原稿引注与论证，仅在回复末尾另列待人工复核原文清单，严禁擅自删光原稿段落。"

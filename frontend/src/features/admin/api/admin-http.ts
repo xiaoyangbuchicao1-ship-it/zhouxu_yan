@@ -1,4 +1,4 @@
-import { ApiError, resolveApiBase } from "../../../shared/api/client.ts";
+import { ApiError, handleUnauthorized, parseApiErrorPayload, resolveApiBase } from "../../../shared/api/client.ts";
 import type {
   AdminConversationDetail,
   AdminConversationDetailFilters,
@@ -201,9 +201,8 @@ export async function adminRequest<T>(path: string, token: string, options: Requ
     if (response.status === 204) return undefined as T;
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      const code = typeof data?.detail === "string"
-        ? data.detail
-        : (typeof data?.error?.code === "string" ? data.error.code : (response.status >= 500 ? "unavailable" : "request_failed"));
+      handleUnauthorized(response.status);
+      const { code } = parseApiErrorPayload(response.status, data);
       throw new AdminApiError(code, response.status);
     }
     if (data === null) throw new AdminApiError("invalid_response");
@@ -233,8 +232,9 @@ export async function fetchBinaryResponse(path: string, token: string, signal?: 
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) {
+      handleUnauthorized(response.status);
       const data = await response.json().catch(() => null);
-      const code = typeof data?.detail === "string" ? data.detail : response.status >= 500 ? "unavailable" : "request_failed";
+      const { code } = parseApiErrorPayload(response.status, data);
       throw new AdminApiError(code, response.status);
     }
     return { blob: await response.blob(), disposition: response.headers.get("Content-Disposition") || "" };

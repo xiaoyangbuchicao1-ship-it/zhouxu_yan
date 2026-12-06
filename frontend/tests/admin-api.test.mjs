@@ -1,6 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+test("标准错误信封的 code 优先于中文 detail，JSON 与下载接口一致", async () => {
+  const { adminRequest, fetchBinaryResponse } = await import("../src/features/admin/api/admin-http.ts");
+  globalThis.fetch = async () => Response.json({ detail: "请先测试", error: { code: "model_connectivity_unverified", message: "请先测试" } }, { status: 400 });
+  for (const call of [() => adminRequest("/admin/models", "t"), () => fetchBinaryResponse("/admin/backup", "t")]) {
+    await assert.rejects(call, err => err.code === "model_connectivity_unverified" && err.message.includes("通过后再启用"));
+  }
+});
+
+test("论文原文下载沿用标准错误码和统一翻译", async () => {
+  const { maritimeApi } = await import("../src/features/maritime/api/maritime-api.ts");
+  const previousWindow = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.fetch = async () => Response.json({ detail: "旧提示", error: { code: "paper_reference_invalid", message: "旧提示" } }, { status: 409 });
+  try {
+    await assert.rejects(maritimeApi("t").downloadPaper("s"), error =>
+      error.code === "paper_reference_invalid" && error.status === 409 && error.message.includes("论文引用"),
+    );
+  } finally { globalThis.window = previousWindow; }
+});
+
+test("管理台与海事的 JSON、下载、预览、原文接口 401 都清除会话", async () => {
+  const { adminRequest, fetchBinaryResponse } = await import("../src/features/admin/api/admin-http.ts");
+  const { maritimeApi } = await import("../src/features/maritime/api/maritime-api.ts");
+  const { saveSession, getSignedOutNotice } = await import("../src/shared/auth/auth-session.ts");
+  const previousWindow = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  globalThis.fetch = async () => Response.json({ error: { code: "authentication_required" } }, { status: 401 });
+  const maritime = maritimeApi("expired");
+  const file = { id: "a", name: "paper.pdf" };
+  try {
+    for (const call of [() => adminRequest("/admin/models", "expired"), () => fetchBinaryResponse("/admin/backup", "expired"), () => maritime.skills(), () => maritime.downloadFile("r", "c", file), () => maritime.previewFile("r", "c", file), () => maritime.source("s"), () => maritime.downloadPaper("s")]) {
+      saveSession({ account: { id: "u", email: "u@example.test", display_name: "U", role: "user" }, session: { token: "expired" } });
+      await assert.rejects(call, err => err.status === 401);
+      assert.ok(getSignedOutNotice()?.includes("登录"), "401 后必须清除会话并保留重新登录提示");
+    }
+  } finally { globalThis.window = previousWindow; }
+});
+
 test("首屏任一接口失败就明确失败，不返回虚假的0和空列表", async () => {
   const { loadAdminDashboard, AdminApiError } = await import("../src/features/admin/api/admin-api.ts");
   globalThis.fetch = async url => url.endsWith("/accounts")

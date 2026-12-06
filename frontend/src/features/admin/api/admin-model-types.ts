@@ -84,7 +84,7 @@ export interface AdminProviderDiscoverResult {
 }
 
 export interface AdminProviderBalance {
-  status: "ok" | "unsupported" | "auth_failed" | "unreachable";
+  status: "ok" | "unknown" | "unsupported" | "auth_failed" | "unreachable";
   supported: boolean;
   display: string | null;
   currency: string | null;

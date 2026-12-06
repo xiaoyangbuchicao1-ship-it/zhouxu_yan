@@ -105,6 +105,8 @@ services:
       # The API already runs inside Docker. Run workspace commands there,
       # rather than requiring a second Docker daemon/socket inside the image.
       ZHOUXU_EXECUTION_PROVIDER: native
+      ZHOUXU_TRUST_PROXY_HEADERS: "1"
+      ZHOUXU_MAX_CONCURRENT_RUNS: ${ZHOUXU_MAX_CONCURRENT_RUNS:-24}
     security_opt:
       # Bubblewrap creates the per-command user/PID/network namespaces. The
       # profile starts from Docker's default deny list and permits only the

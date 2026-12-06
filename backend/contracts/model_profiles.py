@@ -7,7 +7,7 @@ call it.
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from backend.contracts.schemas.core import Contract
 
@@ -20,6 +20,11 @@ ModelProtocol = Literal[
 ]
 CapabilityState = Literal["confirmed", "unsupported", "unconfirmed"]
 ModelFamily = Literal["deepseek", "gpt", "claude", "gemini", "glm", "qwen", "kimi", "other"]
+PROTOCOL_IMPLIED_FAMILY: dict[str, ModelFamily] = {
+    "deepseek_chat_completions": "deepseek",
+    "anthropic_messages": "claude",
+    "google_generative_language": "gemini",
+}
 
 
 class ModelCapabilityFlags(Contract):
@@ -30,6 +35,15 @@ class ModelCapabilityFlags(Contract):
     streaming: CapabilityState = "unconfirmed"
     structured_output: CapabilityState = "unconfirmed"
     vision: CapabilityState = "unsupported"
+
+    @field_validator("vision", mode="before")
+    @classmethod
+    def normalize_legacy_vision(cls, value):
+        if value == "true":
+            return "confirmed"
+        if value == "false":
+            return "unsupported"
+        return value
 
 
 class ModelProfile(Contract):

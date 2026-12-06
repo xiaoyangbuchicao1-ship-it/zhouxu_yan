@@ -1,4 +1,21 @@
-import type { Message, ModelRunSnapshot } from "../api/workbench-api.ts";
+import type { Message, ModelCatalog, ModelProfile, ModelRunSnapshot } from "../api/workbench-api.ts";
+
+export type ModelSelectState =
+  | { kind: "loading" }
+  | { kind: "empty" }
+  | { kind: "ready"; selected: ModelProfile };
+
+export function modelSelectState(catalog: ModelCatalog | undefined, value: string): ModelSelectState {
+  if (!catalog) return { kind: "loading" };
+  const profiles = catalog.groups.flatMap((group) => group.models);
+  const selected = profiles.find((model) => model.profile_id === value && model.available)
+    || (catalog.default_profile_id
+      ? profiles.find((model) => model.profile_id === catalog.default_profile_id && model.available)
+      : undefined)
+    || profiles.find((model) => model.available);
+  if (!selected) return { kind: "empty" };
+  return { kind: "ready", selected };
+}
 
 export interface ModelSwitchEvent {
   id: string;

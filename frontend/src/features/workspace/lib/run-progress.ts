@@ -9,6 +9,7 @@ export const DISPLAY_STAGE_LABEL: Record<string, string> = {
   "执行任务": "执行任务",
   "撰写回答": "组织回答",
   "整理结果": "整理结果",
+  "服务器繁忙，请稍后再试": "服务器繁忙，请稍后再试",
 };
 
 const RAW_STAGE_BUCKET: Record<string, { id: string; label: string }> = {
@@ -39,6 +40,7 @@ const RAW_STAGE_BUCKET: Record<string, { id: string; label: string }> = {
   model_processing: { id: "model", label: "模型处理中" },
   context_compaction: { id: "model", label: "模型处理中" },
   context_compaction_done: { id: "model", label: "模型处理中" },
+  server_busy: { id: "server_busy", label: "服务器繁忙，请稍后再试" },
   finalizing: { id: "delivery", label: "整理结果" },
 };
 
@@ -105,7 +107,7 @@ export function mergeProgressActivity(activities: Activity[], next: Activity, se
   if (next.id === "connection" || next.stage === "connection") {
     return [...activities.filter((a) => a.id !== next.id && a.stage !== "connection"), next];
   }
-  const cleanLabel = readableStageDetail(next.label);
+  const cleanLabel = readableStageDetail(next.detail ? `${next.label}（${next.detail}）` : next.label);
   const connectionItems = activities.filter((a) => a.stage === "connection" || a.id === "connection");
   const steps = activities.filter((a) => a.stage !== "connection" && a.id !== "connection");
 

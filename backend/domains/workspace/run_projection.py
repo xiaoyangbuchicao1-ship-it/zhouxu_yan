@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from backend.adapters.search.sources import annotate_used_sources
 from backend.contracts.harness.artifacts import ArtifactReference
@@ -21,7 +22,24 @@ from backend.core.errors import AppError
 from backend.domains.agent.recovery import recovery_for_run
 from backend.domains.workspace.stream import sanitize_public_text
 
+if TYPE_CHECKING:
+    from backend.domains.workspace.conversations import WorkspaceService
+
 _STAGE_LABELS = {
+    "skill_reading": "加载专业技能",
+    "material_reading": "读取材料",
+    "material_searching": "检索材料",
+    "case_searching": "检索案例",
+    "case_reading": "读取案例",
+    "law_searching": "检索法规",
+    "paper_searching": "检索论文",
+    "paper_reading": "读取论文",
+    "web_searching": "联网检索",
+    "source_reading": "核对来源原文",
+    "file_writing": "撰写与修改文稿",
+    "file_compiling": "编译生成 PDF 与 Word",
+    "execution": "执行工作步骤",
+    "action": "执行工具步骤",
     "material_parsing": "解析资料",
     "model_processing": "理解与规划",
     "legal_research": "海事检索",
@@ -29,6 +47,7 @@ _STAGE_LABELS = {
     "synthesizing": "综合分析",
     "generating_output": "生成文稿与附件",
     "waiting_user": "待你补充",
+    "server_busy": "服务器繁忙，请稍后再试",
     "stage_delivered": "阶段成果",
     "finalizing": "整理最终交付",
 }

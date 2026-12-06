@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Layers3 } from "lucide-react";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import type { ModelCatalog, ModelProfile } from "./api/workbench-api";
+import { modelSelectState } from "./lib/model-selection";
 import "./ModelSelect.css";
 
 export function ModelSelect({
@@ -12,10 +13,20 @@ export function ModelSelect({
   value: string;
   onChange: (profile: ModelProfile) => void;
 }) {
-  const profiles = catalog?.groups.flatMap((group) => group.models) || [];
-  const selected = profiles.find((model) => model.profile_id === value && model.available)
-    || profiles.find((model) => model.available);
-  if (!selected) return null;
+  const state = modelSelectState(catalog, value);
+  if (state.kind === "loading") return null;
+  if (state.kind === "empty") {
+    return (
+      <span
+        className="ws-model-empty"
+        role="status"
+        title="当前账号可用模型已禁用，或关联模型尚未在管理台启用"
+      >
+        暂无可用模型
+      </span>
+    );
+  }
+  const selected = state.selected;
   return (
     <Dropdown.Root>
       <Dropdown.Trigger asChild>

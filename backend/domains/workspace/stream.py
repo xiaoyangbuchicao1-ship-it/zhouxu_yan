@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from time import monotonic
 from typing import AsyncIterator
@@ -11,6 +12,8 @@ from typing import AsyncIterator
 from backend.adapters.storage.run_store import SQLiteRunStore
 from backend.contracts.events.streaming import StreamEvent
 from backend.domains.agent.recovery import CHECKPOINT_CODES
+
+logger = logging.getLogger(__name__)
 
 _INTERNAL_PATH_RE = re.compile(
     r"(?:/workspace/)?(?:inputs|work|papers)/[A-Za-z0-9._/\-\u4e00-\u9fff]+",
@@ -46,6 +49,7 @@ class EventHub:
         self._sequences: dict[str, int] = {}
         self._subscribers: dict[str, set[asyncio.Queue]] = {}
         self._run_conversations: dict[str, str] = {}
+        self._events: dict[str, list[StreamEvent]] = {}
 
     def bind_run_conversation(self, run_id: str, conversation_id: str) -> None:
         self._run_conversations[run_id] = conversation_id
@@ -54,6 +58,7 @@ class EventHub:
         for rid in run_ids:
             self._sequences.pop(rid, None)
             self._run_conversations.pop(rid, None)
+            self._events.pop(rid, None)
 
     def emit(self, event) -> None:
         return
@@ -73,6 +78,9 @@ class EventHub:
         else:
             payload = event.model_copy(update={"sequence": next_seq})
 
+        self._events.setdefault(event.run_id, []).append(payload)
+        self._events[event.run_id] = self._events[event.run_id][-512:]
+
         if self.store is not None:
             self.store.append_event(payload)
 
@@ -90,10 +98,10 @@ class EventHub:
     def stream_events_since(self, *, run_id: str, after_sequence: int = 0) -> list[StreamEvent]:
         if self.store is not None:
             return self.store.events_since(run_id, after_sequence)
-        return []
+        return [event for event in self._events.get(run_id, ()) if event.sequence > after_sequence]
 
     def subscribe(self, conversation_id: str) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxlen=512)
+        q: asyncio.Queue = asyncio.Queue(maxsize=512)
         self._subscribers.setdefault(conversation_id, set()).add(q)
         return q
 
@@ -116,6 +124,7 @@ async def ndjson_event_stream(
     after_sequence: int,
     timeout_seconds: float,
     heartbeat_seconds: float,
+    conversation_id: str | None = None,
     hub: EventHub,
     get_run,
     sync_run,
@@ -129,13 +138,22 @@ async def ndjson_event_stream(
         last_emit = started
         cursor = after_sequence
         last_state_key = None
+        queue = None
+        subscribed_conversation = None
         while monotonic() - started < timeout_seconds:
             if await request.is_disconnected() or not is_authorized():
                 return
             run = await get_run()
             if run is None:
                 return
+            if queue is None and hasattr(hub, "subscribe"):
+                subscribed_conversation = conversation_id or getattr(run, "conversation_id", None) or getattr(run, "session_id", None)
+                if subscribed_conversation:
+                    queue = hub.subscribe(subscribed_conversation)
+                    if hasattr(hub, "bind_run_conversation"):
+                        hub.bind_run_conversation(run_id, subscribed_conversation)
             sync_run(run)
+            emitted = False
             for event in hub.stream_events_since(run_id=run_id, after_sequence=cursor):
                 run.last_sequence = event.sequence
                 run.first_event_at = run.first_event_at or event.emitted_at
@@ -148,6 +166,8 @@ async def ndjson_event_stream(
                     "text": event.text,
                     "stage": event.stage,
                     "label": event.label,
+                    "round": event.round,
+                    "detail": event.detail,
                     "emitted_at": event.emitted_at.isoformat(),
                     "error": {"message": public_error_message(event.error)} if event.error else None,
                     "run": to_run_view(event.run) if event.run else None,
@@ -157,6 +177,11 @@ async def ndjson_event_stream(
                 yield _json_line(payload)
                 last_emit = monotonic()
                 cursor = event.sequence
+                emitted = True
+            if emitted:
+                # Persist the authoritative sequence immediately so a fresh
+                # scheduler snapshot cannot lag behind the SSE cursor.
+                sync_run(run)
 
             state_key = (
                 run.status,
@@ -182,6 +207,18 @@ async def ndjson_event_stream(
                     return
                 yield b"\n"
                 last_emit = monotonic()
-            await asyncio.sleep(0.1)
+            if queue is None:
+                await asyncio.sleep(min(5.0, max(1.0, heartbeat_seconds or 5.0)))
+                continue
+            wait_seconds = min(5.0, max(1.0, heartbeat_seconds or 5.0))
+            try:
+                pending = await asyncio.wait_for(queue.get(), timeout=wait_seconds)
+                if getattr(pending, "run_id", run_id) != run_id:
+                    continue
+            except asyncio.TimeoutError:
+                logger.debug("event_hub_wait_timeout run_id=%s", run_id)
+                continue
     finally:
+        if queue is not None and subscribed_conversation:
+            hub.unsubscribe(subscribed_conversation, queue)
         request.app.state.active_sse_streams = max(0, getattr(request.app.state, "active_sse_streams", 1) - 1)

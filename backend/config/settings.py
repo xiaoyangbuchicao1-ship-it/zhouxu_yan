@@ -15,6 +15,7 @@ from backend.contracts.model_context import (
     DeploymentLimits,
     ModelCapabilities,
 )
+from backend.contracts.model_profiles import ModelFamily
 from backend.contracts.schemas.core import Error, PortError
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +90,7 @@ class ProgressSettings(BaseModel):
 
 class MaterialSettings(BaseModel):
     max_file_bytes: int = Field(gt=0)
+    max_uncompressed_bytes: int = Field(default=134_217_728, gt=0)
     storage_root: str = Field(min_length=1)
     preview_chars: int = Field(gt=0)
     overview_units: int = Field(gt=0)
@@ -108,17 +110,21 @@ class MaterialSettings(BaseModel):
     ocr_language: str = Field(min_length=1)
     vision_assist_enabled: bool = False
     vision_assist_timeout_seconds: float = Field(default=25.0, gt=0)
+    vision_assist_allowed_families: list[ModelFamily] = Field(default_factory=lambda: ["deepseek", "gpt"])
+    pdf_ocr_min_page_chars: int = Field(default=20, ge=0)
+    pdf_ocr_max_pages: int = Field(default=20, ge=0)
     cache_root: str = "data/files/derived/materials"
     table_rows_per_block: int = Field(default=40, ge=1)
     mineru_enabled: bool = False
+    mineru_mode: Literal["local", "remote"] = "remote"
+    mineru_endpoint: str = ""
+    mineru_api_key: str = ""
     mineru_version: str = "4.1.4"
     mineru_tier: Literal["basic", "standard", "advanced"] = "standard"
     mineru_runtime_ready: bool = False
     mineru_runtime_revision: str = ""
     ocr_runtime_revision: str = ""
-    mineru_python: str = (
-        "backend/infrastructure/parsing/mineru_runtime/.venv/Scripts/python.exe"
-    )
+    mineru_python: str = "/opt/mineru-venv/bin/python"
     mineru_timeout_seconds: float = Field(default=120, gt=0)
 
 

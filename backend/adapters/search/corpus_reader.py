@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,11 @@ class CorpusSourceRepository:
         self._paper_offsets: dict[str, int] | None = None
         self._paper_catalog: tuple[int, dict[str, dict[str, Any]]] | None = None
         self._paper_hashes: dict[tuple[str, int, int], str] = {}
+        self._paper_hashes_lock = threading.Lock()
+        self._laws_lock = threading.Lock()
+        self._cases_lock = threading.Lock()
+        self._paper_offsets_lock = threading.Lock()
+        self._paper_catalog_lock = threading.Lock()
 
     def get(self, source_id: str) -> SourceDocument | None:
         if not isinstance(source_id, str) or not _SOURCE_ID.fullmatch(source_id):
@@ -47,42 +53,50 @@ class CorpusSourceRepository:
 
     def _information_release_dir(self) -> Path:
         default_release = self.root.parent / "import" / "information_cards"
-        if (default_release / "cards.jsonl").is_file():
-            return default_release
         configured = (self.settings.research_cards.information_cards_dir or "").strip()
         if configured:
             candidate = Path(configured)
             resolved = candidate.resolve() if candidate.is_absolute() else (BACKEND_ROOT.parent / candidate).resolve()
-            if (resolved / "cards.jsonl").is_file():
+            # An explicit non-default directory always wins, even while it is
+            # being populated.  Keep the checked-in default's legacy release
+            # fallback for installations that have not mounted data/research.
+            default_configured = (BACKEND_ROOT.parent / "data" / "research" / "information_cards").resolve()
+            if resolved != default_configured or (resolved / "cards.jsonl").exists():
                 return resolved
+            if (default_release / "cards.jsonl").is_file():
+                return default_release
+            return resolved
         return default_release
 
     def _load_paper_offsets(self) -> dict[str, int]:
         if self._paper_offsets is not None:
             return self._paper_offsets
-        release = self._information_release_dir()
-        cards = release / "cards.jsonl"
-        index = release / "cards.offsets.json"
-        if not cards.is_file() or not index.is_file():
-            raise ValueError("paper_card_offset_index_missing")
-        payload = json.loads(index.read_text(encoding="utf-8"))
-        if (
-            not isinstance(payload, dict)
-            or payload.get("schema_version") != 1
-            or payload.get("cards_size") != cards.stat().st_size
-        ):
-            raise ValueError("paper_card_offset_index_stale")
-        offsets = payload.get("offsets")
-        if not isinstance(offsets, dict) or any(
-            not isinstance(card_id, str)
-            or not re.fullmatch(r"[A-Za-z0-9._-]+", card_id)
-            or type(offset) is not int
-            or offset < 0
-            for card_id, offset in offsets.items()
-        ):
-            raise ValueError("paper_card_offset_index_invalid")
-        self._paper_offsets = offsets
-        return offsets
+        with self._paper_offsets_lock:
+            if self._paper_offsets is not None:
+                return self._paper_offsets
+            release = self._information_release_dir()
+            cards = release / "cards.jsonl"
+            index = release / "cards.offsets.json"
+            if not cards.is_file() or not index.is_file():
+                raise ValueError("paper_card_offset_index_missing")
+            payload = json.loads(index.read_text(encoding="utf-8"))
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema_version") != 1
+                or payload.get("cards_size") != cards.stat().st_size
+            ):
+                raise ValueError("paper_card_offset_index_stale")
+            offsets = payload.get("offsets")
+            if not isinstance(offsets, dict) or any(
+                not isinstance(card_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9._-]+", card_id)
+                or type(offset) is not int
+                or offset < 0
+                for card_id, offset in offsets.items()
+            ):
+                raise ValueError("paper_card_offset_index_invalid")
+            self._paper_offsets = offsets
+            return offsets
 
     def _load_paper(self, card_id: str) -> dict[str, Any] | None:
         offset = self._load_paper_offsets().get(card_id)
@@ -98,32 +112,37 @@ class CorpusSourceRepository:
         path = self._information_release_dir() / "papers.jsonl"
         stamp = path.stat().st_mtime_ns
         if self._paper_catalog is None or self._paper_catalog[0] != stamp:
-            papers = {}
-            for line in path.read_text(encoding="utf-8").splitlines():
-                row = json.loads(line)
-                if row["document_id"] in papers:
-                    raise ValueError("paper_original_duplicate_identity")
-                papers[row["document_id"]] = row
-            self._paper_catalog = stamp, papers
+            with self._paper_catalog_lock:
+                if self._paper_catalog is None or self._paper_catalog[0] != stamp:
+                    papers = {}
+                    for line in path.read_text(encoding="utf-8").splitlines():
+                        row = json.loads(line)
+                        if row["document_id"] in papers:
+                            raise ValueError("paper_original_duplicate_identity")
+                        papers[row["document_id"]] = row
+                    self._paper_catalog = stamp, papers
         return self._paper_catalog[1]
 
     def _original_path(self, relative: str, expected_hash: str) -> Path:
         configured = self.settings.research_cards.originals_root
         if not configured:
             raise ValueError("paper_originals_not_configured")
-        root = Path(configured).resolve()
+        root_path = Path(configured)
+        root = root_path.resolve() if root_path.is_absolute() else (BACKEND_ROOT.parent / root_path).resolve()
         path = (root / relative).resolve()
         if Path(relative).is_absolute() or ":" in relative or not path.is_relative_to(root):
             raise ValueError("paper_original_path_invalid")
         stat = path.stat()
         key = (str(path), stat.st_size, stat.st_mtime_ns)
-        if key not in self._paper_hashes:
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-                    digest.update(chunk)
-            self._paper_hashes[key] = digest.hexdigest()
-        if self._paper_hashes[key] != expected_hash:
+        with self._paper_hashes_lock:
+            if key not in self._paper_hashes:
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+                        digest.update(chunk)
+                self._paper_hashes[key] = digest.hexdigest()
+            actual_hash = self._paper_hashes[key]
+        if actual_hash != expected_hash:
             raise ValueError("paper_original_hash_mismatch")
         return path
 
@@ -190,25 +209,28 @@ class CorpusSourceRepository:
     def _load_laws(self) -> dict[str, dict[str, Any]]:
         if self._laws is not None:
             return self._laws
-        result: dict[str, dict[str, Any]] = {}
-        path = self.root / "records" / "articles.jsonl"
-        if not path.is_file():
+        with self._laws_lock:
+            if self._laws is not None:
+                return self._laws
+            result: dict[str, dict[str, Any]] = {}
+            path = self.root / "records" / "articles.jsonl"
+            if not path.is_file():
+                self._laws = result
+                return result
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                if row.get("record_type") != "article":
+                    continue
+                key = law_source_id(
+                    str(row.get("document_name") or ""),
+                    str(row.get("article_no") or ""),
+                    row.get("version_date") or None,
+                )
+                result.setdefault(key, row)
             self._laws = result
             return result
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if row.get("record_type") != "article":
-                continue
-            key = law_source_id(
-                str(row.get("document_name") or ""),
-                str(row.get("article_no") or ""),
-                row.get("version_date") or None,
-            )
-            result.setdefault(key, row)
-        self._laws = result
-        return result
 
     def _law(self, source_id: str) -> SourceDocument | None:
         row = self._load_laws().get(source_id)
@@ -238,28 +260,31 @@ class CorpusSourceRepository:
     def _load_cases(self) -> dict[str, dict[str, Any]]:
         if self._cases is not None:
             return self._cases
-        result: dict[str, dict[str, Any]] = {}
-        path = resolve_case_snapshot_dir(self.settings)
-        manifest_path = path / "manifest.json"
-        cases_path = path / "cases.jsonl"
-        if not cases_path.is_file():
+        with self._cases_lock:
+            if self._cases is not None:
+                return self._cases
+            result: dict[str, dict[str, Any]] = {}
+            path = resolve_case_snapshot_dir(self.settings)
+            manifest_path = path / "manifest.json"
+            cases_path = path / "cases.jsonl"
+            if not cases_path.is_file():
+                self._cases = result
+                return result
+            snapshot = json.loads(manifest_path.read_text(encoding="utf-8"))
+            snapshot_id = snapshot.get("snapshot_id")
+            for line in cases_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                case_id = str(row.get("case_id") or "")
+                title = str(row.get("title") or "")
+                if case_id and title:
+                    result[case_source_id(case_id, title, snapshot_id)] = {
+                        **row,
+                        "snapshot_id": snapshot_id,
+                    }
             self._cases = result
             return result
-        snapshot = json.loads(manifest_path.read_text(encoding="utf-8"))
-        snapshot_id = snapshot.get("snapshot_id")
-        for line in cases_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            case_id = str(row.get("case_id") or "")
-            title = str(row.get("title") or "")
-            if case_id and title:
-                result[case_source_id(case_id, title, snapshot_id)] = {
-                    **row,
-                    "snapshot_id": snapshot_id,
-                }
-        self._cases = result
-        return result
 
     def _case(self, source_id: str) -> SourceDocument | None:
         row = self._load_cases().get(source_id)

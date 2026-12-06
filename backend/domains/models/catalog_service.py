@@ -210,10 +210,10 @@ class ModelCatalogService:
             verification = json_dict(profile.verification_json)
             conn = verification.get("connectivity")
             verified_now = not routing_changed and isinstance(conn, dict) and conn.get("status") == "verified" and conn.get("provider_revision_id") in (None, prov_rev.id)
-            want_enabled = bool(data["enabled"]) if "enabled" in data else (False if routing_changed else profile.enabled)
+            want_enabled = False if routing_changed else bool(data.get("enabled", profile.enabled))
             if want_enabled and not verified_now:
                 raise AppError("model_connectivity_unverified", status_code=400)
-            if profile.is_default and (not want_enabled or data.get("is_default") is False):
+            if not routing_changed and profile.is_default and (not want_enabled or data.get("is_default") is False):
                 raise AppError("default_model_required_first", "请先指定其他模型为默认模型，再停用或取消当前默认模型。", status_code=400)
 
             if routing_changed:
@@ -223,7 +223,7 @@ class ModelCatalogService:
                 profile.enabled = want_enabled
                 if isinstance(conn, dict) and verified_now:
                     conn["profile_revision"] = next_rev
-            if data.get("is_default") is True:
+            if not routing_changed and data.get("is_default") is True:
                 if not profile.enabled:
                     raise AppError("model_connectivity_unverified" if not verified_now else "model_must_be_enabled_for_default", status_code=400)
                 session.execute(update(ModelProfileModel).where(ModelProfileModel.profile_id != profile_id).values(is_default=False))

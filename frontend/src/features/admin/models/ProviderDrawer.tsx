@@ -14,7 +14,6 @@ import {
   ecosystemFromProtocol,
   probeErrorText,
   resolveProtocol,
-  slugProviderId,
   type ApiEcosystem,
   type OpenAISubMode,
 } from "./model-presets";
@@ -95,6 +94,10 @@ export function ProviderDrawer({
       setError("请填写服务商名称与接口地址。");
       return;
     }
+    if (!noKey && !apiKey.trim() && (!isEdit || !provider?.credential_configured || provider.auth_style === "none")) {
+      setError("请填写 API Key。");
+      return;
+    }
     setSaving(true);
     setError(null);
     setProbeMsg(null);
@@ -103,7 +106,7 @@ export function ProviderDrawer({
       if (isEdit && provider) {
         const patch: AdminProviderUpdate = {
           name: cleanName,
-          notes: notes.trim() || undefined,
+          notes: notes.trim(),
           default_protocol: activeProtocol,
           auth_style,
           base_url: cleanUrl,
@@ -117,7 +120,6 @@ export function ProviderDrawer({
         onSaved(saved, `已更新服务商「${saved.name}」`);
       } else {
         const payload: AdminProviderCreate = {
-          id: slugProviderId(cleanName, presetKey),
           name: cleanName,
           notes: notes.trim() || undefined,
           preset_type: presetKey,
@@ -125,7 +127,7 @@ export function ProviderDrawer({
           auth_style,
           base_url: cleanUrl,
           enabled,
-          credential_mode: noKey ? "env_ref" : apiKey.trim() ? "encrypted_db" : "env_ref",
+          credential_mode: noKey ? "env_ref" : "encrypted_db",
           api_key: !noKey && apiKey.trim() ? apiKey.trim() : undefined,
         };
         const saved = await api.createProvider(payload);

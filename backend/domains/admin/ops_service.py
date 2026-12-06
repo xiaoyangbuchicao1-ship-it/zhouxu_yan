@@ -15,7 +15,7 @@ from backend.adapters.llm.credentials import credential_encryption_ready, encryp
 from backend.adapters.storage.audit import add_audit_event
 from backend.adapters.storage.ops_config import OPS_DEFAULTS, OPS_SETTING_KEY, load_ops_config
 from backend.adapters.storage.orm_models import AccountModel, ConversationModel, ConversationRunModel, SystemSettingModel
-from backend.config.settings import Settings
+from backend.config.settings import BACKEND_ROOT, Settings
 from backend.core.db import Database
 from backend.core.errors import AppError
 from backend.domains.maritime.catalog import READY_BUILTIN_METADATA
@@ -138,7 +138,11 @@ class AdminOpsService:
             elif "papers" in rerrors or "cluster" in rerrors:
                 sources["papers"] = {"status": "unavailable", "reason": "OpenSearch 在线论文信息卡索引未就绪"}
             else:
-                skill_ok = Path(self.settings.research_cards.skill_dir).is_dir()
+                skill_raw = (self.settings.research_cards.skill_dir or "").strip()
+                configured_skill = Path(skill_raw)
+                if skill_raw and not configured_skill.is_absolute():
+                    configured_skill = (BACKEND_ROOT.parent / configured_skill).resolve()
+                skill_ok = bool(skill_raw) and configured_skill.is_dir()
                 sources["papers"] = {"status": "ready" if skill_ok else "degraded", "reason": "论文信息卡与写作规范已启用" if skill_ok else "论文索引由运行服务提供"}
         else:
             sources["papers"] = {"status": "not_configured", "reason": "论文资料服务未启用"}

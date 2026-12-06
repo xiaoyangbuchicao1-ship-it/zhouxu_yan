@@ -2,6 +2,27 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+
+test("工具进度的轮次和结果说明从流一直到时间线保留", async () => {
+  const { workbenchApi } = await import("../src/features/workspace/api/workbench-api.ts");
+  const { mergeProgressActivity, projectTimelineStages } = await import("../src/features/workspace/lib/run-progress.ts");
+  const event = { type: "progress", run_id: "r", sequence: 1, stage: "paper_searching", label: "检索论文", round: 3, detail: "命中 2 条" };
+  const prevFetch = globalThis.fetch;
+  try {
+    for (const raw of [event, { type: "stream", event }]) {
+      globalThis.fetch = async () => new Response(JSON.stringify(raw) + "\n");
+      const events = [];
+      await workbenchApi("t").stream("c", "r", e => events.push(e), new AbortController().signal);
+      const progress = events[0];
+      assert.equal(progress.type, "progress");
+      if (progress.type !== "progress") throw new Error("missing progress");
+      assert.equal(progress.activity.detail, "命中 2 条");
+      assert.equal(progress.activity.round, 3);
+      const activities = mergeProgressActivity([], progress.activity, 1);
+      assert.ok(projectTimelineStages([], activities, true)[0].details.some(d => d.includes("命中 2 条")));
+    }
+  } finally { globalThis.fetch = prevFetch; }
+});
 import { fileURLToPath } from "node:url";
 import { progressTotalMs } from "../src/features/workspace/lib/run-progress.ts";
 import { visibleQuestionPrompt } from "../src/features/workspace/lib/input-request.ts";
@@ -24,6 +45,22 @@ test("追问卡片只有一个问题且与标题相同，只显示一次", () =>
   assert.equal(visibleQuestionPrompt(q, ` ${q} `, 1), null);
   assert.equal(visibleQuestionPrompt("请补充以下信息", q, 1), q);
   assert.equal(visibleQuestionPrompt(q, q, 2), q);
+});
+
+test("全局并发满载时服务器繁忙阶段保留并在时间线渲染为服务器繁忙，请稍后再试", async () => {
+  const { mergeProgressActivity, projectTimelineStages } = await import("../src/features/workspace/lib/run-progress.ts");
+  const activities = mergeProgressActivity(
+    [],
+    {
+      id: "busy",
+      stage: "server_busy",
+      label: "服务器繁忙，请稍后再试",
+      status: "running",
+    },
+    1,
+  );
+  const stages = projectTimelineStages([], activities, true);
+  assert.equal(stages[0].label, "服务器繁忙，请稍后再试");
 });
 
 test("测通失败显示失败阶段与上游原话", () => {

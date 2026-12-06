@@ -158,7 +158,7 @@ class AdminProviderDiscoverResponse(Contract):
 
 
 class AdminProviderBalanceResponse(Contract):
-    status: Literal["ok", "unsupported", "auth_failed", "unreachable"]
+    status: Literal["ok", "unknown", "unsupported", "auth_failed", "unreachable"]
     supported: bool
     display: str | None = None
     currency: str | None = None

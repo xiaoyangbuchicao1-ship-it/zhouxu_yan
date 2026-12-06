@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from backend.adapters.storage.run_store import SQLiteRunStore
+from backend.contracts.events.streaming import StreamEvent
 from backend.contracts.harness.lifecycle import DispatchResult, RunEnvelope, SessionSnapshot
 from backend.contracts.modules.loop import RunInput, RunResult
 from backend.domains.agent.scheduler import InMemoryRunScheduler, SchedulerCommandError
@@ -33,14 +34,31 @@ class RunCoordinator:
         run_store: SQLiteRunStore | None,
         workspace_service: WorkspaceService | None = None,
         max_concurrent_runs: int | None = None,
+        event_hub=None,
     ):
         self.run_store = run_store
         self.workspace_service = workspace_service
+        self.event_hub = event_hub
         self.scheduler = InMemoryRunScheduler(
             executor,
             run_store,
             on_change=self._on_run_change,
+            on_wait=self._on_run_wait,
             max_concurrent_runs=max_concurrent_runs,
+        )
+
+    def _on_run_wait(self, run: RunEnvelope) -> None:
+        if self.event_hub is None:
+            return
+        self.event_hub.bind_run_conversation(run.run_id, run.conversation_id or run.session_id)
+        self.event_hub.emit_stream(
+            StreamEvent(
+                run_id=run.run_id,
+                type="progress",
+                event_type="node",
+                stage="server_busy",
+                label="服务器繁忙，请稍后再试",
+            )
         )
 
     def _on_run_change(self, run: RunEnvelope) -> None:

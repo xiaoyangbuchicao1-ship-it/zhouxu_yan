@@ -126,7 +126,7 @@ class ModelProbeService:
                 result = {"ok": probe.ok, "connectivity_status": "verified" if probe.ok else "failed", "latency_ms": probe.latency_ms, "http_status": probe.http_status, "error_code": probe.error_code}
             else:
                 disc = await discover_provider_models(base_url, protocol, auth_style, api_key, extra_headers=extra_headers)
-                result = {"ok": disc.supported, "connectivity_status": "verified" if disc.supported else "failed", "latency_ms": None, "http_status": 200 if disc.supported else None, "error_code": None if disc.supported else (disc.notice or "provider_probe_requires_model")}
+                result = {"ok": disc.supported, "connectivity_status": "verified" if disc.supported else "failed", "latency_ms": None, "http_status": 200 if disc.supported else None, "error_code": None if disc.supported else "provider_probe_requires_model"}
         except EndpointPolicyError as exc:
             result = {"ok": False, "connectivity_status": "failed", "latency_ms": None, "http_status": None, "error_code": str(exc)}
         except ValueError as exc:
@@ -169,7 +169,7 @@ class ModelProbeService:
             profile = session.get(ModelProfileModel, profile_id)
             if profile is None or profile.archived_at is not None:
                 raise AppError("profile_not_found", status_code=404)
-            if latest_provider_revision(session, profile.provider_id).id == prov_rev_id:
+            if latest_provider_revision(session, profile.provider_id).id == prov_rev_id and profile.current_revision == checked_rev:
                 ver = json_dict(profile.verification_json)
                 ver["connectivity"] = {"status": conn_status, "checked_at": checked_at, "latency_ms": probe.latency_ms, "http_status": probe.http_status, "error_code": probe.error_code, "stage": probe.stage, "upstream_message": probe.upstream_message, "provider_revision_id": prov_rev_id, "profile_revision": max(checked_rev, profile.current_revision)}
                 profile.verification_json = json.dumps(ver, ensure_ascii=False, separators=(",", ":"))

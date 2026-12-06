@@ -405,14 +405,17 @@ async def probe_relay_models(
     credential or a long generated answer into logs or the UI.
     """
     origin = _v1_origin(config.endpoint)
+    allow_local = local_model_hosts_enabled()
+    validate_model_endpoint(origin, allow_local=allow_local)
     headers = {"Authorization": f"Bearer {config.key.get_secret_value()}"}
     timeout = httpx.Timeout(30.0)
+    resolved_transport = transport or pinned_async_transport(allow_local=allow_local)
     async with httpx.AsyncClient(
         headers=headers,
         timeout=timeout,
         follow_redirects=False,
         trust_env=False,
-        transport=transport,
+        transport=resolved_transport,
     ) as client:
         response = await client.get(f"{origin}/models")
         if not response.is_success:
@@ -468,6 +471,5 @@ __all__ = [
     "ProviderDiscoveryResult",
     "discover_provider_models",
     "probe_model_endpoint",
-    "probe_provider_balance",
     "probe_relay_models",
 ]

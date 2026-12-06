@@ -380,6 +380,8 @@ class WorkspaceExecutionProvider:
         context = request.context or {}
         root = self.workspace_root_for(account_id=context.get("account_id"), conversation_id=context.get("conversation_id"), run_id=request.run_id)
         journal = root / ".zhouxu-writes.sqlite3"
+        if journal.is_symlink():
+            raise PortError(self.settings.error("execution_invalid_path"))
         if not journal.is_file():
             return None
         with sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True) as db:

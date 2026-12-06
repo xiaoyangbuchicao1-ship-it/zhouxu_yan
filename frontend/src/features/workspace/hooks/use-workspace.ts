@@ -332,8 +332,9 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
           failures = 0;
         } catch (error) {
           if (controller.signal.aborted) return;
-          if (error instanceof WorkbenchError && [401, 403, 404].includes(error.status)) { report(error); throw error; }
+          if (error instanceof WorkbenchError && error.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) throw error;
           failures += 1;
+          if (failures >= 5) throw error;
           update(runId, (c) => ({
             ...c,
             activities: [...c.activities.filter((a) => a.stage !== "connection"), { id: `${runId}:connection`, stage: "connection", status: "running", label: "正在恢复连接" }],
@@ -351,7 +352,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
             if (TERMINAL_RUN_STATUSES.has(current.status) || current.status === "waiting_user") return;
           }
         } catch { /* fallback recovery UI below */ }
-        if (error instanceof WorkbenchError && [401, 403, 404].includes(error.status)) report(error);
+        report(error);
         update(runId, (c) => ({
           ...c, state: "paused", status: "paused",
           recovery: { mode: "none", can_continue: false, can_retry: false, message: "连接暂时中断，请重新打开对话确认进度。" },
@@ -372,7 +373,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
 
   useConversationRuntimeSync({
     id, api, turn, detailData: detail.data, cards, setCards, setNotice,
-    sequences, controllers, applyRun, observe, report,
+    sequences, applyRun, observe, report,
   });
 
   useConversationUnreadSync({

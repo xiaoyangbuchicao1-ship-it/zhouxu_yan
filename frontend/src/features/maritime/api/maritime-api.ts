@@ -1,5 +1,4 @@
-import { ApiError, resolveApiBase } from "../../../shared/api/client.ts";
-import { resolveErrorMessage } from "../../../shared/api/error-messages.ts";
+import { ApiError, handleUnauthorized, parseApiErrorPayload, resolveApiBase } from "../../../shared/api/client.ts";
 import type { SourceDocument } from "../../../shared/api/source-types.ts";
 
 const REQUEST_TIMEOUT_MS = 600_000;
@@ -112,11 +111,6 @@ const MARITIME_CODES: Record<string, string> = {
   paper_search_unavailable: "论文检索索引尚未就绪，请稍后重试。",
 };
 
-function maritimeErrorText(detail: string): string {
-  if (MARITIME_CODES[detail]) return MARITIME_CODES[detail];
-  return /^[a-z0-9_]+$/.test(detail) ? resolveErrorMessage(detail) : detail;
-}
-
 export function maritimeApi(token: string) {
   const base = resolveApiBase();
   const seg = encodeURIComponent;
@@ -138,14 +132,9 @@ export function maritimeApi(token: string) {
       });
       const value = await response.json().catch(() => null);
       if (!response.ok) {
-        const msg = response.status === 401
-          ? "登录已失效，请重新登录。"
-          : typeof value?.detail === "string"
-            ? maritimeErrorText(value.detail)
-            : typeof value?.error?.message === "string"
-              ? value.error.message
-              : "输入未通过校验，或服务暂不可用。";
-        throw new MaritimeApiError(msg, response.status, typeof value?.error?.code === "string" ? value.error.code : "maritime_error");
+        handleUnauthorized(response.status);
+        const parsed = parseApiErrorPayload(response.status, value);
+        throw new MaritimeApiError(MARITIME_CODES[parsed.code] || parsed.message, response.status, parsed.code);
       }
       return value as T;
     } catch (error) {
@@ -168,6 +157,7 @@ export function maritimeApi(token: string) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
+        handleUnauthorized(response.status);
         throw new MaritimeApiError(
           response.status === 404 ? "这个文件已不存在。" : response.status === 401 ? "登录已失效，请重新登录。" : "文件下载失败，请稍后重试。",
           response.status,
@@ -187,6 +177,7 @@ export function maritimeApi(token: string) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
+        handleUnauthorized(response.status);
         await response.json().catch(() => null);
         throw new MaritimeApiError(
           response.status === 415 ? "这种文件不能在线预览，请直接下载。" : response.status === 404 ? "这个文件已不存在。" : "文件预览失败，请先下载文件。",
@@ -202,7 +193,10 @@ export function maritimeApi(token: string) {
         credentials: "omit",
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!response.ok) throw new MaritimeApiError("无法读取资料原文。", response.status);
+      if (!response.ok) {
+        handleUnauthorized(response.status);
+        throw new MaritimeApiError("无法读取资料原文。", response.status);
+      }
       return (await response.json()) as SourceDocument;
     },
     downloadPaper: async (sourceId: string, sha256 = "", signal?: AbortSignal): Promise<Blob> => {
@@ -213,7 +207,12 @@ export function maritimeApi(token: string) {
         credentials: "omit",
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!response.ok) throw new MaritimeApiError("暂时无法下载论文原文。", response.status);
+      if (!response.ok) {
+        handleUnauthorized(response.status);
+        const payload = await response.json().catch(() => null);
+        const parsed = parseApiErrorPayload(response.status, payload);
+        throw new MaritimeApiError(MARITIME_CODES[parsed.code] || parsed.message, response.status, parsed.code);
+      }
       return response.blob();
     },
     skills: () => call<{ skills: MaritimeSkill[]; can_upload_skill?: boolean }>("/skills"),

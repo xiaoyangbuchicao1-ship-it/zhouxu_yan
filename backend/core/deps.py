@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 from time import monotonic
 
 from fastapi import Header, Request
@@ -43,10 +44,14 @@ def _valid_ip_header(raw: str) -> str:
 def client_ip(request: Request) -> str:
     """Resolve visitor IP across Cloudflare Tunnel, Nginx, and direct peers."""
     peer = (request.client.host if request.client else "").strip()
-    if _is_trusted_proxy_peer(peer):
-        cf_ip = _valid_ip_header(request.headers.get("cf-connecting-ip", ""))
-        if cf_ip:
-            return cf_ip
+    if _is_trusted_proxy_peer(peer) and os.environ.get("ZHOUXU_TRUST_PROXY_HEADERS", "0").strip() == "1":
+        # CF-Connecting-IP is only trustworthy when the deployment explicitly
+        # says a Cloudflare edge has stripped and re-injected it.  A direct
+        # request to the API may otherwise forge this header to evade throttles.
+        if os.environ.get("ZHOUXU_TRUST_CLOUDFLARE", "0").strip() == "1":
+            cf_ip = _valid_ip_header(request.headers.get("cf-connecting-ip", ""))
+            if cf_ip:
+                return cf_ip
         real_ip = request.headers.get("x-real-ip", "").strip()
         if real_ip:
             return real_ip[:64]

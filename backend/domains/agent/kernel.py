@@ -504,13 +504,13 @@ class Harness:
                 if review.decision == "complete":
                     if proposal.kind != "answer" or not (proposal.answer or "").strip():
                         raise Halt("failed", self.settings.error("invalid_completion"))
-                    gaps = delivery_tool_gaps(selected_skill_id, active_skills, retained_results) if value.mode == "work" else []
+                    gaps = delivery_tool_gaps(selected_skill_id, active_skills, retained_results, available_tools={t.name for t in available_tools}) if value.mode == "work" else []
                     missing_files = missing_paper_artifacts(active_skills, current_artifacts(True)) if value.mode == "work" and not gaps else []
                     if gaps or missing_files:
                         if retries >= self.settings.runtime.max_retries:
                             raise Halt("failed", self.settings.error("deliverable_missing", retryable=True))
                         retries += 1
-                        await remember("reflection", {"gaps": gaps + missing_files}, f"交付文件尚缺：{', '.join(gaps + missing_files)}，请先实际完成并编译成功。")
+                        await remember("reflection", {"gaps": gaps + missing_files}, f"交付前尚缺：{', '.join(gaps + missing_files)}。缺少的检索工具请各补查一次；缺少的写入或编译须实际执行成功并生成文件。")
                         continue
                     remaining_work = []
                     return finish("succeeded", answer=delivered_prefix() + proposal.answer)
