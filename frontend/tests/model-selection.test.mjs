@@ -21,10 +21,10 @@ test("切换记录跟随实际使用新模型的问题，刷新后位置不变",
   assert.equal(effectiveModelSwitches([question("old", null), question("new", "relay:gpt-6-astra")], "chat-one").size, 0);
 });
 
-test("还没有正文的暂停任务能继续，有正文后才出现复制和保存", () => {
-  const message = { content: "", status: "paused", recovery: { can_continue: true, can_retry: true } };
+test("还没有正文的失败任务可恢复，有正文后才出现复制和保存", () => {
+  const message = { content: "", status: "failed", recovery: { can_continue: true, can_retry: true } };
   assert.deepEqual(visibleAnswerActions(message), { recovery: true, answer: false });
-  assert.deepEqual(visibleAnswerActions({ ...message, status: "failed" }), { recovery: true, answer: false });
+  assert.deepEqual(visibleAnswerActions({ ...message, status: "cancelled" }), { recovery: true, answer: false });
   assert.deepEqual(visibleAnswerActions({ ...message, content: "已生成正文" }), { recovery: true, answer: true });
   assert.deepEqual(visibleAnswerActions({ ...message, content: "正在生成" }, "running"), { recovery: false, answer: false });
 });

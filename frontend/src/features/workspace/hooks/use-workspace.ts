@@ -177,7 +177,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
 
   const currentCards = Object.values(cards).filter((c) => c.conversationId === id);
   const turn =
-    currentCards.find((c) => ["running", "pausing", "resuming", "retrying"].includes(c.status))
+    currentCards.find((c) => c.status === "running")
     || currentCards.find((c) => c.status === "queued")
     || currentCards.find((c) => c.status === "waiting_user")
     || currentCards.at(-1)
@@ -356,7 +356,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
         } catch { /* fallback recovery UI below */ }
         report(error);
         update(runId, (c) => ({
-          ...c, state: "paused", status: "paused",
+          ...c, state: "failed", status: "failed",
           recovery: { mode: "none", can_continue: false, can_retry: false, message: "连接暂时中断，请重新打开对话确认进度。" },
           error: "连接暂时中断，请重新打开对话确认进度。",
         }));
@@ -421,7 +421,7 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
   );
   const runningConversationCount = useMemo(() => Object.values(conversationActivity).filter((s) => s === "running").length, [conversationActivity]);
   const dismissContinuation = useCallback(() => {
-    if (!turn?.runId || (turn.status !== "paused" && turn.status !== "failed")) return;
+    if (!turn?.runId || turn.status !== "failed") return;
     setCards((current) => { const next = { ...current }; delete next[turn.runId!]; return next; });
   }, [turn]);
 
@@ -440,9 +440,9 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
     pendingModelSwitch: modelSwitchEvents[id || "new"]?.toProfileId === modelProfileId ? modelSwitchEvents[id || "new"] : undefined,
     conversationMode, setConversationMode, modeChanging: false, visibleRuns: currentCards,
     conversationActivity, runningConversationCount, suppressedRunIds, api, scope, notice, setNotice,
-    busy: turn?.state === "receiving" || turn?.state === "pausing", projects, history, resources, detail, uploads,
+    busy: turn?.state === "receiving", projects, history, resources, detail, uploads,
     act, refresh, report, projectFilter, setProjectFilter, draft, setDraft, draftMaterials, turn,
-    dismissContinuation, ensureConversation, pause: () => actions.control(false), cancel: () => actions.control(true),
+    dismissContinuation, ensureConversation, cancel: () => actions.control(),
     dismissUpload: (key: string) => setUploads((current) => current.filter((u) => u.key !== key)),
     ...actions,
   };

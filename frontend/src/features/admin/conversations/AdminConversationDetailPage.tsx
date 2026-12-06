@@ -14,6 +14,7 @@ import { useAdminOutlet } from "../AdminLayout";
 import { modeLabel, sourceKindLabel } from "../lib/admin-format";
 import { InitialLoading, InlineError, LoadError, PageHeader, RefreshButton } from "../AdminShared";
 import { AdminRunCard } from "./AdminRunCard";
+import { RunTraceDrawer } from "../observability/RunTraceDrawer";
 import { ToolUsagePanel } from "./ToolUsagePanel";
 import { isImageAttachment } from "../../../shared/lib/image-attachment";
 import { isNavigableHref } from "../../../shared/lib/safe-href";
@@ -64,6 +65,7 @@ export default function AdminConversationDetailPage() {
   const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [deletingRun, setDeletingRun] = useState<AdminConversationRun | null>(null);
+  const [traceRunId, setTraceRunId] = useState<string | null>(null);
   const [deletingAccountOpen, setDeletingAccountOpen] = useState(false);
   const [mutating, setMutating] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -245,6 +247,7 @@ export default function AdminConversationDetailPage() {
                   onDownloadMaterial={(id, name) => void handleDownloadMaterial(id, name)}
                   onDownloadArtifact={(runId, artId, name) => void handleDownloadArtifact(runId, artId, name)}
                   onDeleteRun={(target) => { setMutationError(null); setDeletingRun(target); }}
+                  onOpenTrace={(target) => setTraceRunId(target.run_id)}
                 />
               ))}
             </section>
@@ -369,6 +372,8 @@ export default function AdminConversationDetailPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <RunTraceDrawer runId={traceRunId} onClose={() => setTraceRunId(null)} />
     </div>
   );
 }

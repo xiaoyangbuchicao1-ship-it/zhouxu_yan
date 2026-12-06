@@ -148,7 +148,7 @@ class RetrievalResilienceTests(unittest.IsolatedAsyncioTestCase):
                 modes=("none",),
             ) as harnesses:
                 harness = harnesses["none"]
-                case_tool = harness.modules["action"].tools["search_cases"]
+                case_tool = harness.action.tools["search_cases"]
                 self.assertIsNotNone(case_tool.service)
                 self.assertEqual(
                     [e.error_code for e in events.events if e.module == "cases"],
@@ -315,7 +315,7 @@ class RetrievalResilienceTests(unittest.IsolatedAsyncioTestCase):
                         low=24000, counting_method="utf8_upper_bound_estimate",
                     )
 
-                def estimate_context(self, items, tools, *, run_id=""):
+                def estimate_context(self, system_prompt, messages, tools, **kwargs):
                     return RequestEstimate(tokens=500, method="utf8_upper_bound_estimate")
 
                 def allocate_tool_context(self, used_tokens, call_count, image_count=0):
@@ -361,7 +361,7 @@ class RetrievalResilienceTests(unittest.IsolatedAsyncioTestCase):
             events = EventHub()
             harness = build_harness(model=model, settings=settings, events=events, streams=events)
             fake_bash = _FakeBashTool()
-            harness.modules["action"].tools["bash"] = fake_bash
+            harness.action.tools["bash"] = fake_bash
 
             result = await harness.run(
                 RunInput(text="检查目录", mode="work"),

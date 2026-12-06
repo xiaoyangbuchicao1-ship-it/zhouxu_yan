@@ -7,8 +7,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
 from backend.config.settings import Settings, load_key
-from backend.contracts.modules.loop import DecisionProposal, ReasoningInput, ToolSpec
-from backend.contracts.modules.perception import ContextItem
+from backend.contracts.modules.loop import DecisionProposal, LedgerMessage, ReasoningInput, ToolSpec
 from backend.contracts.schemas.core import Error, ModuleRequest, PortError
 from backend.adapters.llm.deepseek import DeepSeekModel
 from backend.adapters.llm.protocols import adapter_for
@@ -224,13 +223,25 @@ class RoutedModel:
         return self._current().context_budget()
 
     def estimate_context(
-        self, items: list[ContextItem], tools: list[ToolSpec], *, run_id: str
+        self,
+        system_prompt: str,
+        messages: list[LedgerMessage],
+        tools: list[ToolSpec],
+        *,
+        run_id: str,
+        mode: str | None = None,
+        purpose: str = "main",
     ):
-        return self._adapter_for(run_id).estimate_context(items, tools, run_id=run_id)
+        adapter = self._adapter_for(run_id)
+        return adapter.estimate_context(system_prompt, messages, tools, run_id=run_id, mode=mode, purpose=purpose)
 
     def last_input_tokens(self, run_id: str) -> int:
         fn = getattr(self._adapter_for(run_id), "last_input_tokens", None)
         return int(fn(run_id) or 0) if callable(fn) else 0
+
+    def last_usage(self, run_id: str) -> dict | None:
+        fn = getattr(self._adapter_for(run_id), "last_usage", None)
+        return fn(run_id) if callable(fn) else None
 
     def supports_images(self) -> bool:
         return self._current().supports_images()

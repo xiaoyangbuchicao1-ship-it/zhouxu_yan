@@ -23,7 +23,7 @@ from backend.core.db import Database
 from backend.core.errors import AppError
 
 logger = logging.getLogger(__name__)
-_ACTIVE_RUN_STATUSES = frozenset({"queued", "preparing", "running", "waiting_user", "pausing", "resuming", "retrying"})
+_ACTIVE_RUN_STATUSES = frozenset({"queued", "running", "waiting_user"})
 
 
 def _json_dict(raw: str | None) -> dict:
@@ -216,7 +216,7 @@ class WorkspaceService:
             active = session.scalar(
                 select(ConversationRunModel.run_id).where(
                     ConversationRunModel.conversation_id == conversation_id,
-                    ConversationRunModel.status.in_({"queued", "running", "pausing", "waiting_user"}),
+                    ConversationRunModel.status.in_({"queued", "running", "waiting_user"}),
                 )
             )
             if active is not None:
@@ -293,23 +293,16 @@ class WorkspaceService:
             self._require_conv(session, account_id, conversation_id, include_archived=include_archived)
             return list(session.scalars(select(ConversationRunModel).where(ConversationRunModel.conversation_id == conversation_id).order_by(ConversationRunModel.created_at.asc())))
 
-    def context_records(self, *, account_id: str, conversation_id: str, exclude_run_id: str):
-        from backend.contracts.modules.memory import MemoryRecord
-
-        records = []
+    def context_records(self, *, account_id: str, conversation_id: str, exclude_run_id: str) -> list[dict]:
+        records: list[dict] = []
         for run in self.list_runs(account_id=account_id, conversation_id=conversation_id):
             if run.run_id == exclude_run_id or run.status in {"queued", "running", "waiting_user"}:
                 continue
-            payload = _json_dict(run.payload_json)
-            progress = _json_dict(run.progress_json)
-            extras = {k: payload[k] for k in ("facts", "constraints") if payload.get(k)}
-            guidance = progress.get("continuation_guidance")
-            if isinstance(guidance, list) and guidance:
-                extras["continuation_guidance"] = [i for i in guidance if isinstance(i, str)]
-            records.append(MemoryRecord(record_id=f"history:{run.run_id}:user", session_id=conversation_id, run_id=run.run_id, source="user", retention="session", body={"text": run.question, **extras}, created_at=run.created_at.replace(tzinfo=timezone.utc)))
+            records.append({"role": "user", "content": run.question, "run_id": run.run_id})
             if run.answer or run.partial_output:
-                records.append(MemoryRecord(record_id=f"history:{run.run_id}:assistant", session_id=conversation_id, run_id=run.run_id, source="history", retention="session", body={"text": run.answer or run.partial_output, "status": run.status, "notice": "历史回答，不是本轮已核验的证据。"}, created_at=(run.completed_at or run.created_at).replace(tzinfo=timezone.utc)))
-            elif run.status in {"failed", "paused"}:
+                records.append({"role": "assistant", "content": str(run.answer or run.partial_output), "run_id": run.run_id})
+            elif run.status == "failed":
+                progress = _json_dict(run.progress_json)
                 items = progress.get("activity") or progress.get("stages") or []
                 steps = [
                     f"{i.get('label', '')}{('（' + str(i['detail']) + '）') if i.get('detail') else ''}"
@@ -319,7 +312,7 @@ class WorkspaceService:
                 unique_steps = list(dict.fromkeys(steps))[-12:]
                 if unique_steps:
                     summary = f"上一轮因 {run.error_code or run.status} 停下且尚未输出正文，已完成步骤：{'；'.join(unique_steps)}。请先检查工作区已有文件，再直接推进未完成工作。"
-                    records.append(MemoryRecord(record_id=f"history:{run.run_id}:assistant", session_id=conversation_id, run_id=run.run_id, source="history", retention="session", body={"text": summary, "status": run.status, "notice": "上一轮中断前的步骤线索，非已交付正文。"}, created_at=(run.completed_at or run.created_at).replace(tzinfo=timezone.utc)))
+                    records.append({"role": "assistant", "content": summary, "run_id": run.run_id})
         return records
 
     def record_run(

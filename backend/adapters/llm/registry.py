@@ -295,9 +295,6 @@ class ModelRegistry:
                 and profile.capabilities.thinking != "unsupported"
             )
             model.relay_thinking_style = facts.get("thinking_style", "adaptive")
-            # Tool transport belongs to the adapter; verification is historical
-            # evidence and must not disable the shared execution contract.
-            model.decision_protocol = "explicit"
         if revision.credential_file:
             model.credential_file = revision.credential_file
         elif profile.provider != "deepseek":

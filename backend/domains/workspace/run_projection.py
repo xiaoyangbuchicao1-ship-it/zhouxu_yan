@@ -75,14 +75,14 @@ def project_run_stages(events: list[dict] | None, *, status: str) -> list[Workbe
             entry["label"] = label
         if isinstance(detail, str) and detail.strip() and detail.strip() not in entry["details"]:
             entry["details"].append(detail.strip())
-    if status in {"queued", "preparing", "running", "pausing", "resuming", "retrying"} and ordered:
+    if status in {"queued", "running"} and ordered:
         ordered[-1]["active"] = True
     return [WorkbenchStageView(**item) for item in ordered]
 
 
 def live_active_elapsed_ms(run: RunEnvelope) -> int:
     """Settled total plus the segment still executing, measured on the server clock."""
-    if run.status not in {"running", "pausing"} or run.segment_started_at is None:
+    if run.status != "running" or run.segment_started_at is None:
         return run.active_elapsed_ms
     running = (datetime.now(timezone.utc) - run.segment_started_at).total_seconds()
     return run.active_elapsed_ms + max(0, int(running * 1000))
@@ -151,8 +151,7 @@ def workbench_run_view(run: RunEnvelope, *, stream_events: list[dict] | None = N
         first_delta_at=run.first_delta_at,
         completed_at=run.completed_at,
         last_sequence=run.last_sequence,
-        paused_at=run.paused_at,
-        continuation_guidance=guidance,
+        continuation_guidance=[],
         active_elapsed_ms=live_active_elapsed_ms(run),
         wall_elapsed_ms=run.wall_elapsed_ms,
         context_compaction_count=compaction_count if isinstance(compaction_count, int) and compaction_count >= 0 else 0,

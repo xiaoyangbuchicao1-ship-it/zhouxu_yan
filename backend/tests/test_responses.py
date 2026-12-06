@@ -10,12 +10,7 @@ from pydantic import SecretStr
 
 from backend.config.settings import load_settings
 from backend.contracts.model_context import ModelCapabilities
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, ToolSpec
-from backend.contracts.modules.perception import (
-    ContextAssembly,
-    ContextItem,
-    ContextLink,
-)
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput, ToolSpec
 from backend.contracts.schemas.core import ModuleRequest, PortError
 from backend.adapters.llm.anthropic import AnthropicMessagesModel
 from backend.adapters.llm.gemini import GeminiNativeModel
@@ -35,7 +30,6 @@ def settings():
     value.model.allowed_hosts = ["relay.example"]
     value.model.thinking_mode = "low"
     value.model.relay_effort_supported = True
-    value.model.decision_protocol = "explicit"
     value.model_capabilities[value.model.name] = ModelCapabilities(
         provider="relay", model_id=value.model.name, version_or_alias=value.model.name,
         raw_context_tokens=1000000, max_generation_tokens=128000,
@@ -46,12 +40,16 @@ def settings():
 
 
 def request(items=None):
-    return ModuleRequest(run_id="run", call_id="call", input=ReasoningInput(
-        perceived=PerceivedContext(run_id="run", items=items or [ContextItem(
-            id="current-user", type="message", source="user", role="user", body={"goal": "你好"},
-        )], assembly=ContextAssembly()),
-        tools=[ToolSpec(name="lookup", description="查找", parameters={"type": "object", "properties": {}})],
-    ))
+    return ModuleRequest(
+        run_id="run",
+        call_id="call",
+        input=ReasoningInput(
+            run_id="run",
+            system_prompt="你是研究助手。",
+            messages=items if items is not None else [LedgerMessage(role="user", content="你好")],
+            tools=[ToolSpec(name="lookup", description="查找", parameters={"type": "object", "properties": {}})],
+        ),
+    )
 
 
 def sse(*events):
@@ -88,11 +86,18 @@ class ResponsesProtocolTests(unittest.IsolatedAsyncioTestCase):
             model.close_run("run")
             model.restore_run_state("run", saved)
             payload = model._payload(request([
-                ContextItem(id="calls", type="tool_call", source="reasoning", role="assistant", origin_run_id="run",
-                            body={"calls": [{"action_id": "tool-1", "tool_name": "lookup", "arguments": {}}]}),
-                ContextItem(id="result", type="tool_result", source="action", role="tool", origin_run_id="run",
-                            links=[ContextLink(relation="responds_to", target_id="calls")],
-                            body={"action_id": "tool-1", "result": {"text": "资料"}}),
+                LedgerMessage(
+                    role="assistant",
+                    origin_run_id="run",
+                    tool_calls=[{"id": "tool-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+                ),
+                LedgerMessage(
+                    role="tool",
+                    tool_call_id="tool-1",
+                    tool_name="lookup",
+                    origin_run_id="run",
+                    content='{"text":"资料"}',
+                ),
             ]))
         self.assertEqual(payload["input"][:2], output)
         self.assertEqual(payload["input"][2]["call_id"], "tool-1")
@@ -167,12 +172,11 @@ class ResponsesProtocolTests(unittest.IsolatedAsyncioTestCase):
                 call_id="call",
                 context={"mode": mode},
                 input=ReasoningInput(
-                    perceived=PerceivedContext(
-                        run_id="run",
-                        items=[ContextItem(id="current-user", type="message", source="user", role="user", body={"goal": "hi"})],
-                        assembly=ContextAssembly(),
-                    ),
+                    run_id="run",
+                    system_prompt="你是研究助手。",
+                    messages=[LedgerMessage(role="user", content="hi")],
                     tools=[],
+                    mode=mode,
                 ),
             )
 

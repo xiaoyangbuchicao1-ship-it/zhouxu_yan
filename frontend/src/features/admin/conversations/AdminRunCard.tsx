@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import {
+  Activity,
   AlertCircle,
   BookOpen,
   CheckCircle2,
@@ -86,6 +87,7 @@ export function AdminRunCard({
   onDownloadMaterial,
   onDownloadArtifact,
   onDeleteRun,
+  onOpenTrace,
 }: {
   run: AdminConversationRun;
   downloadingKey: string | null;
@@ -95,6 +97,7 @@ export function AdminRunCard({
   onDownloadMaterial: (materialId: string, filename: string) => void;
   onDownloadArtifact: (runId: string, artifactId: string, filename: string) => void;
   onDeleteRun: (run: AdminConversationRun) => void;
+  onOpenTrace?: (run: AdminConversationRun) => void;
 }) {
   const [sourceFilter, setSourceFilter] = useState<"all" | "web" | "law" | "case" | "paper">("all");
   const [showAllSources, setShowAllSources] = useState(false);
@@ -132,6 +135,12 @@ export function AdminRunCard({
         <div className="admin-run-timing">
           {run.first_delta_ms != null && <span>首字 {formatAdminDuration(run.first_delta_ms)}</span>}
           <span>总耗时 {formatAdminDuration(run.elapsed_ms)}</span>
+          {onOpenTrace && (
+            <button type="button" className="admin-row-action" onClick={() => onOpenTrace(run)}>
+              <Activity size={13} aria-hidden="true" />
+              微观 Trace
+            </button>
+          )}
           <button type="button" className="admin-row-action is-danger" onClick={() => onDeleteRun(run)}>
             <Trash2 size={13} aria-hidden="true" />
             删除

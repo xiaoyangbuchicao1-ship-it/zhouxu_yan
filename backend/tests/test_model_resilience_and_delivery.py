@@ -40,7 +40,7 @@ class _ScriptedModel:
             target=28000, warning=32000, low=24000, counting_method="utf8_upper_bound_estimate",
         )
 
-    def estimate_context(self, items, tools, *, run_id=""):
+    def estimate_context(self, system_prompt, messages, tools, **kwargs):
         return RequestEstimate(tokens=500, method="utf8_upper_bound_estimate")
 
     def allocate_tool_context(self, used_tokens, call_count, image_count=0):
@@ -86,7 +86,7 @@ class ModelRetryBudgetTests(unittest.IsolatedAsyncioTestCase):
             model = _ScriptedModel(settings, make_script(settings))
             events = EventHub()
             harness = build_harness(model=model, settings=settings, events=events, streams=events)
-            harness.modules["action"].tools["bash"] = _EchoTool()
+            harness.action.tools["bash"] = _EchoTool()
             result = await harness.run(RunInput(text="检查", mode="work"), session_id="s-retry", run_id="r-retry")
             return model, result
 

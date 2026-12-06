@@ -25,6 +25,8 @@ from backend.core.errors import AppError, register_exception_handlers
 from backend.domains.admin.accounts_service import AdminAccountsService
 from backend.domains.admin.audit_conversations_router import router as admin_audit_conversations_router
 from backend.domains.admin.conversations_service import AdminConversationService
+from backend.domains.admin.observability_router import router as admin_observability_router
+from backend.domains.admin.observability_service import AdminObservabilityService
 from backend.domains.admin.tool_usage_service import AdminToolUsageService
 from backend.domains.admin.maintenance_service import RuntimeMaintenanceService
 from backend.domains.admin.metrics_service import HttpLatencyTracker, SystemMetricsService
@@ -151,7 +153,7 @@ def create_app(enable_startup_rag: bool = True) -> FastAPI:
                 app_instance.state.harness = harness
                 paper_ret = None
                 if enable_startup_rag and settings.research_cards.enabled:
-                    action_tools = getattr(harness.modules.get("action"), "tools", {})
+                    action_tools = getattr(getattr(harness, "action", None), "tools", {})
                     if "information_card_search" in action_tools:
                         paper_ret = getattr(action_tools["information_card_search"], "retriever", None)
                 app_instance.state.search_service = MaritimeSearchService(
@@ -217,6 +219,7 @@ def create_app(enable_startup_rag: bool = True) -> FastAPI:
     app.state.admin_accounts_service = AdminAccountsService(database, bootstrap_admin_email=bootstrap_email)
     app.state.admin_conversation_service = AdminConversationService(database)
     app.state.admin_tool_usage_service = AdminToolUsageService(database, run_store)
+    app.state.admin_observability_service = AdminObservabilityService(database, run_store)
     app.state.admin_ops_service = AdminOpsService(database, settings)
     app.state.maintenance_service = maintenance_svc
     app.state.system_metrics_service = SystemMetricsService(settings=settings, database=database)
@@ -244,6 +247,7 @@ def create_app(enable_startup_rag: bool = True) -> FastAPI:
         workspace_runs_router,
         admin_router,
         admin_audit_conversations_router,
+        admin_observability_router,
     ):
         app.include_router(router)
     return app

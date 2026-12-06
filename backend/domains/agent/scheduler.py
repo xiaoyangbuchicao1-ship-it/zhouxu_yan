@@ -20,7 +20,6 @@ from backend.contracts.modules.loop import RunInput, RunResult
 from backend.contracts.ports import RunStore
 from backend.contracts.schemas.core import Error
 from backend.domains.agent.control import RunControl
-from backend.domains.agent.recovery import prepare_checkpoint_for_continue, recovery_for_run
 from backend.domains.agent.session_state import SessionRuntime, apply_run_outcome, restore_session_state
 
 logger = logging.getLogger(__name__)
@@ -80,7 +79,6 @@ class InMemoryRunScheduler:
             "active_runs": self._running_executions,
             "waiting_for_slot": self._waiting_for_slot,
             "session_queued": queued,
-            "queued_runs": self._waiting_for_slot + queued,
             "active_sessions": active_sessions,
             "max_concurrent_runs": self._max_concurrent_runs,
         }
@@ -122,58 +120,6 @@ class InMemoryRunScheduler:
         await self._dispatch(session_id)
         return self._result(session_id, run.run_id)
 
-    async def continue_run(
-        self, *, session_id: str, run_id: str, guidance: str | None = None, payload: Any | None = None
-    ) -> DispatchResult:
-        await self._ensure_session(session_id)
-        async with self._lock:
-            session = self._require_session(session_id)
-            run = self._require_run(session, run_id)
-            if run.status in {"running", "queued"}:
-                return self._result_locked(session, run)
-            if run.status not in {"paused", "failed"} or not recovery_for_run(run).can_continue:
-                raise SchedulerCommandError("run cannot be continued")
-            still_stopping = run_id in session.tasks
-            prepared = prepare_checkpoint_for_continue(run.execution_state, error_code=run.error.code if run.error else None)
-            prepared["delivered_stages"] = []
-            existing_guidance = list(prepared.get("continuation_guidance", []))
-            run.status, run.error, run.completed_at = "queued", None, None
-            run.restart_requeue_count = 0
-            run.execution_state = prepared
-            run.continuation_guidance = existing_guidance[-8:]
-            if payload is not None:
-                run.payload = payload
-            payload_obj = run.payload
-            if isinstance(payload_obj, dict):
-                facts = payload_obj.get("facts")
-                if isinstance(facts, dict) and isinstance(facts.get("user_answers"), dict):
-                    facts["user_answers"] = {k: v for k, v in facts["user_answers"].items() if not str(k).startswith("steer:")}
-            elif hasattr(payload_obj, "facts") and isinstance(payload_obj.facts, dict):
-                answers = payload_obj.facts.get("user_answers")
-                if isinstance(answers, dict):
-                    cleaned_answers = {k: v for k, v in answers.items() if not str(k).startswith("steer:")}
-                    if cleaned_answers != answers:
-                        new_facts = {**payload_obj.facts, "user_answers": cleaned_answers}
-                        run.payload = payload_obj.model_copy(update={"facts": new_facts})
-            g = (guidance or "").strip() or (
-                "用户点击了继续处理：请忽略早先的暂停、汇报或确认请求，不要重复上一次已展示的说明，直接从断点执行未完成步骤并交付最终成果。"
-            )
-            if not run.continuation_guidance or run.continuation_guidance[-1] != g:
-                run.continuation_guidance.append(g)
-                run.continuation_guidance = run.continuation_guidance[-8:]
-                run.execution_state["continuation_guidance"] = run.continuation_guidance
-            if run.partial_output:
-                run.execution_state["resume_visible_output"] = run.partial_output
-            run.revision += 1
-            for key in list(run.pending_request_ids):
-                session.requests[key].status = "cancelled"
-            run.pending_request_ids = []
-            if not still_stopping:
-                session.queue.appendleft(run_id)
-            await self._persist_locked(session)
-        await self._dispatch(session_id)
-        return self._result(session_id, run_id)
-
     async def resume(
         self, *, session_id: str, run_id: str, request_id: str, answer: Any, payload: Any | None = None
     ) -> DispatchResult:
@@ -202,32 +148,30 @@ class InMemoryRunScheduler:
         await self._dispatch(session_id)
         return self._result(session_id, run_id)
 
-    async def steer(self, *, session_id: str, run_id: str, payload: Any) -> DispatchResult:
+    async def cancel(self, *, session_id: str, run_id: str) -> DispatchResult:
         await self._ensure_session(session_id)
         async with self._lock:
             session = self._require_session(session_id)
             run = self._require_run(session, run_id)
-            if run.status != "running" or session.active_run_id != run_id:
-                raise SchedulerCommandError("only the active Run can be steered")
-            if isinstance(payload, RunInput):
-                orig = RunInput.model_validate(run.payload)
-                payload = payload.model_copy(update={
-                    "thinking_mode": orig.thinking_mode,
-                    "mode": orig.mode,
-                    "model_profile_id": orig.model_profile_id,
-                    "model_snapshot": orig.model_snapshot,
-                })
-            run.payload = payload
+            if run.status in {"succeeded", "failed", "cancelled"}:
+                return self._result_locked(session, run)
+            run.status = "cancelled"
+            run.completed_at = datetime.now(timezone.utc)
+            for key in list(run.pending_request_ids):
+                if key in session.requests:
+                    session.requests[key].status = "cancelled"
+            run.pending_request_ids = []
             run.revision += 1
-            session.controls[run_id].cancel("steer")
+            if run_id in session.queue:
+                session.queue.remove(run_id)
+            ctrl = session.controls.get(run_id)
+            if ctrl is not None:
+                ctrl.cancel("cancel")
+            should_dispatch = session.active_run_id != run_id
             await self._persist_locked(session)
-            return self._result_locked(session, run)
-
-    async def pause(self, *, session_id: str, run_id: str) -> DispatchResult:
-        return await self._cancel(session_id=session_id, run_id=run_id, terminal="paused")
-
-    async def cancel(self, *, session_id: str, run_id: str) -> DispatchResult:
-        return await self._cancel(session_id=session_id, run_id=run_id, terminal="cancelled")
+        if should_dispatch:
+            await self._dispatch(session_id)
+        return self._result(session_id, run_id)
 
     async def set_partial(self, *, session_id: str, run_id: str, partial_output: str | None) -> RunEnvelope:
         await self._ensure_session(session_id)
@@ -276,37 +220,6 @@ class InMemoryRunScheduler:
             return
         _, sequence = visible(run.run_id)
         run.last_sequence = max(run.last_sequence, sequence)
-
-    async def _cancel(self, *, session_id: str, run_id: str, terminal: RunStatus) -> DispatchResult:
-        await self._ensure_session(session_id)
-        async with self._lock:
-            session = self._require_session(session_id)
-            run = self._require_run(session, run_id)
-            if terminal == "paused" and run.status in {"succeeded", "failed", "cancelled", "paused", "pausing"}:
-                return self._result_locked(session, run)
-            if terminal == "cancelled" and run.status in {"succeeded", "failed", "cancelled"}:
-                return self._result_locked(session, run)
-            run.status = terminal if terminal == "cancelled" else "pausing"
-            if terminal == "cancelled":
-                run.completed_at = datetime.now(timezone.utc)
-                for key in list(run.pending_request_ids):
-                    if key in session.requests:
-                        session.requests[key].status = "cancelled"
-                run.pending_request_ids = []
-            run.revision += 1
-            if run_id in session.queue:
-                session.queue.remove(run_id)
-            ctrl = session.controls.get(run_id)
-            if ctrl is not None:
-                ctrl.cancel("cancel" if terminal == "cancelled" else "pause")
-            elif terminal == "paused":
-                run.status = "paused"
-                run.paused_at = datetime.now(timezone.utc)
-            should_dispatch = session.active_run_id != run_id
-            await self._persist_locked(session)
-        if should_dispatch:
-            await self._dispatch(session_id)
-        return self._result(session_id, run_id)
 
     async def _execute(self, session_id: str, run_id: str, control: RunControl) -> None:
         async with self._lock:
@@ -357,17 +270,11 @@ class InMemoryRunScheduler:
             if session is None or run_id not in session.runs:
                 return
             run = session.runs[run_id]
-            if run.status in {"cancelled", "pausing"}:
+            if run.status == "cancelled":
                 if outcome.answer:
                     run.partial_output, run.output = outcome.answer, None
                     run.revision += 1
                 run.execution_state = outcome.execution_state
-                if run.status == "pausing":
-                    run.status, run.paused_at = "paused", datetime.now(timezone.utc)
-            elif control.reason == "steer":
-                run.execution_state = outcome.execution_state or run.execution_state
-                run.status = "queued"
-                session.queue.appendleft(run_id)
             else:
                 apply_run_outcome(session, run, outcome)
             run.active_elapsed_ms = max(run.active_elapsed_ms, elapsed_before + int(outcome.elapsed_seconds * 1000))

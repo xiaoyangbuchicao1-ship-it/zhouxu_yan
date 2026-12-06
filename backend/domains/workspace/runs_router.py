@@ -1,4 +1,4 @@
-"""Workspace Run execution, control (pause/cancel/steer/resume/continue), artifacts, and NDJSON stream router."""
+"""Workspace Run execution, control (cancel/resume), artifacts, and NDJSON stream router."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from backend.contracts.workbench import (
     WorkbenchRunCommandResponse,
     WorkbenchRunControlRequest,
     WorkbenchSnapshotResponse,
-    WorkbenchSteerRequest,
     WorkbenchSubmitRunRequest,
 )
 from backend.core.deps import current_account, require_state, require_user
@@ -127,31 +126,13 @@ async def submit_run(conversation_id: str, body: WorkbenchSubmitRunRequest, requ
             WorkbenchResumeRequest(conversation_id=conversation_id, request_id=body.request_id, answer=body.answer, attached_material_ids=body.attached_material_ids),
             request, principal,
         )
-    if body.dispatch_mode in {"queue", "steer"} and not body.text.strip():
+    if not body.text.strip():
         raise AppError("text_required", status_code=422)
-    if body.dispatch_mode == "queue" and not body.client_request_id:
-        raise AppError("client_request_id_required", status_code=422)
 
     ws = require_state(request, "workspace_service")
     coordinator = require_state(request, "run_coordinator")
     run_facts = _resolve_run_facts(request, principal, body.facts, conv.mode)
     pid, thinking, snap = _resolve_model_for_run(request, principal, body.model_profile_id, body.thinking_mode)
-
-    if body.dispatch_mode == "steer":
-        if not body.target_run_id:
-            raise AppError("target_run_id_required", status_code=400)
-        _resolve_material_ids(request, principal, conversation_id, list(body.attached_material_ids))
-        mat_ids = list(body.material_ids) or ws.list_conversation_material_ids(account_id=principal.id, conversation_id=conversation_id)
-        _resolve_material_ids(request, principal, conversation_id, mat_ids)
-        try:
-            _, run = await coordinator.steer(
-                session_id=conversation_id, run_id=body.target_run_id,
-                payload=RunInput(text=body.text, mode=conv.mode, facts=run_facts, constraints=body.constraints, material_ids=mat_ids, attached_material_ids=body.attached_material_ids),
-            )
-        except SchedulerCommandError as exc:
-            raise _command_error(exc) from exc
-        _sync(request, principal, run)
-        return WorkbenchRunCommandResponse(run=workbench_run_view(run))
 
     _resolve_material_ids(request, principal, conversation_id, list(body.attached_material_ids))
     mat_ids = list(body.material_ids) or ws.list_conversation_material_ids(account_id=principal.id, conversation_id=conversation_id)
@@ -215,7 +196,7 @@ async def download_artifact(run_id: str, artifact_id: str, request: Request, con
         run = await require_state(request, "run_coordinator").run(session_id=conversation_id, run_id=run_id)
     except SchedulerCommandError as exc:
         raise _command_error(exc) from exc
-    if run.account_id != principal.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "paused", "failed"}:
+    if run.account_id != principal.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "cancelled", "failed"}:
         raise AppError("artifact_not_found", status_code=404)
     raw = run.execution_state.get("artifacts", []) if isinstance(run.execution_state, dict) else []
     selected = next((i for i in raw if isinstance(i, dict) and i.get("artifact_id") == artifact_id), None)
@@ -304,50 +285,13 @@ async def resume_run(run_id: str, body: WorkbenchResumeRequest, request: Request
     return WorkbenchRunCommandResponse(run=workbench_run_view(run))
 
 
-@router.post("/runs/{run_id}/continue", response_model=WorkbenchRunCommandResponse)
-async def continue_run(run_id: str, body: WorkbenchRunControlRequest, request: Request, principal=Depends(require_user)):
-    _require_conv_owner(request, body.conversation_id, principal)
-    coordinator = require_state(request, "run_coordinator")
-    payload = None
-    if body.attached_material_ids:
-        cur = await coordinator.run(session_id=body.conversation_id, run_id=run_id)
-        orig = RunInput.model_validate(cur.payload)
-        ids = list(dict.fromkeys(orig.material_ids + body.attached_material_ids))
-        _resolve_material_ids(request, principal, body.conversation_id, ids)
-        payload = orig.model_copy(update={"material_ids": ids, "attached_material_ids": list(dict.fromkeys(orig.attached_material_ids + body.attached_material_ids))})
-    try:
-        _, run = await coordinator.continue_run(session_id=body.conversation_id, run_id=run_id, guidance=body.guidance, payload=payload)
-    except SchedulerCommandError as exc:
-        raise _command_error(exc) from exc
-    _sync(request, principal, run)
-    return WorkbenchRunCommandResponse(run=workbench_run_view(run))
-
-
-@router.post("/runs/{run_id}/steer", response_model=WorkbenchRunCommandResponse)
-async def steer_run(run_id: str, body: WorkbenchSteerRequest, request: Request, principal=Depends(require_user)):
-    conv = _require_conv_owner(request, body.conversation_id, principal)
-    ws = require_state(request, "workspace_service")
-    ids = list(dict.fromkeys((list(body.material_ids) or ws.list_conversation_material_ids(account_id=principal.id, conversation_id=body.conversation_id)) + body.attached_material_ids))
-    _resolve_material_ids(request, principal, body.conversation_id, ids)
-    facts = _resolve_run_facts(request, principal, body.facts, conv.mode)
-    try:
-        _, run = await require_state(request, "run_coordinator").steer(
-            session_id=body.conversation_id, run_id=run_id,
-            payload=RunInput(text=body.text, mode=conv.mode, facts=facts, constraints=body.constraints, material_ids=ids, attached_material_ids=body.attached_material_ids),
-        )
-    except SchedulerCommandError as exc:
-        raise _command_error(exc) from exc
-    _sync(request, principal, run)
-    return WorkbenchRunCommandResponse(run=workbench_run_view(run))
-
-
-async def _pause_or_cancel(run_id: str, body: WorkbenchRunControlRequest, request: Request, principal, *, cancel: bool):
+@router.post("/runs/{run_id}/cancel", response_model=WorkbenchRunCommandResponse)
+async def cancel_run(run_id: str, body: WorkbenchRunControlRequest, request: Request, principal=Depends(require_user)):
     _require_conv_owner(request, body.conversation_id, principal)
     coordinator = require_state(request, "run_coordinator")
     hub = getattr(request.app.state, "event_hub", None)
     try:
-        action = coordinator.cancel if cancel else coordinator.pause
-        _, run = await action(session_id=body.conversation_id, run_id=run_id)
+        _, run = await coordinator.cancel(session_id=body.conversation_id, run_id=run_id)
         if hub is not None and not run.partial_output:
             partial = visible_text(hub.stream_events_since(run_id=run_id))
             if partial:
@@ -356,16 +300,6 @@ async def _pause_or_cancel(run_id: str, body: WorkbenchRunControlRequest, reques
         raise _command_error(exc) from exc
     _sync(request, principal, run)
     return WorkbenchRunCommandResponse(run=workbench_run_view(run))
-
-
-@router.post("/runs/{run_id}/pause", response_model=WorkbenchRunCommandResponse)
-async def pause_run(run_id: str, body: WorkbenchRunControlRequest, request: Request, principal=Depends(require_user)):
-    return await _pause_or_cancel(run_id, body, request, principal, cancel=False)
-
-
-@router.post("/runs/{run_id}/cancel", response_model=WorkbenchRunCommandResponse)
-async def cancel_run(run_id: str, body: WorkbenchRunControlRequest, request: Request, principal=Depends(require_user)):
-    return await _pause_or_cancel(run_id, body, request, principal, cancel=True)
 
 
 @router.get("/conversations/{conversation_id}/events")

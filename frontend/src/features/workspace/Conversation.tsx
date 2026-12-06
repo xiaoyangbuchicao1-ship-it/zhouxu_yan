@@ -126,7 +126,7 @@ export default function Conversation({
   const modelSwitches = effectiveModelSwitches(messages, id || "new");
 
   const turn = ws.turn?.conversationId === id ? ws.turn : null;
-  const receiving = Boolean(turn && (turn.state === "receiving" || turn.state === "pausing"));
+  const receiving = Boolean(turn && turn.state === "receiving");
   const empty = !detail?.messages.length && !turn;
   const uploading = ws.uploadBusy;
   const projectList = ws.projects.data?.projects || [];

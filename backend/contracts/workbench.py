@@ -41,7 +41,7 @@ class WorkbenchSubmitRunRequest(Contract):
     material_ids: list[str] = Field(default_factory=list)
     attached_material_ids: list[str] = Field(default_factory=list)
     retry_of_run_id: str | None = Field(default=None, min_length=1)
-    dispatch_mode: Literal["queue", "steer", "resume"] = "queue"
+    dispatch_mode: Literal["queue", "resume"] = "queue"
     target_run_id: str | None = Field(default=None, min_length=1)
     request_id: str | None = Field(default=None, min_length=1)
     answer: Any | None = None
@@ -85,7 +85,6 @@ class WorkbenchRunView(Contract):
     first_delta_at: datetime | None = None
     completed_at: datetime | None = None
     last_sequence: int = 0
-    paused_at: datetime | None = None
     continuation_guidance: list[str] = Field(default_factory=list)
     active_elapsed_ms: int = 0
     wall_elapsed_ms: int = 0
@@ -116,16 +115,6 @@ class WorkbenchResumeRequest(Contract):
 
 class WorkbenchRunControlRequest(Contract):
     conversation_id: str = Field(min_length=1)
-    guidance: str | None = Field(default=None, max_length=50000)
-    attached_material_ids: list[str] = Field(default_factory=list)
-
-
-class WorkbenchSteerRequest(Contract):
-    conversation_id: str = Field(min_length=1)
-    text: str = Field(min_length=1)
-    facts: dict[str, Any] = Field(default_factory=dict)
-    constraints: list[str] = Field(default_factory=list)
-    material_ids: list[str] = Field(default_factory=list)
     attached_material_ids: list[str] = Field(default_factory=list)
 
 

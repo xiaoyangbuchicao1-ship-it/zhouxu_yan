@@ -194,16 +194,16 @@ class ArtifactAndProgressTests(unittest.IsolatedAsyncioTestCase):
             user = SimpleNamespace(id="u")
             with patch("backend.domains.workspace.runs_router._require_conv_owner"):
                 for handler, kwargs in ((task_file, {"user": user}), (task_file_preview, {"user": user}), (download_artifact, {"principal": user})):
-                    for status in ("succeeded", "paused", "failed", "running", "queued", "pausing", "waiting_user"):
+                    for status in ("succeeded", "cancelled", "failed", "running", "queued", "waiting_user"):
                         with self.subTest(handler=handler.__name__, status=status):
                             run.status = status
                             call = handler("r", "a", request=request, conversation_id="c", **kwargs)
-                            if status in {"succeeded", "paused", "failed"}:
+                            if status in {"succeeded", "cancelled", "failed"}:
                                 self.assertEqual(Path((await call).path), path)
                             else:
                                 with self.assertRaises(AppError):
                                     await call
-                    run.status = "paused"
+                    run.status = "cancelled"
                     run.account_id = "another"
                     with self.assertRaises(AppError):
                         await handler("r", "a", request=request, conversation_id="c", **kwargs)
@@ -216,11 +216,11 @@ class ArtifactAndProgressTests(unittest.IsolatedAsyncioTestCase):
     async def test_stream_and_snapshot_keep_all_tool_stages_and_detail(self):
         stages = set(_STAGE_BY_TOOL.values()) | {"action"}
         events = [{"stage": stage, "label": stage, "round": 4, "detail": "命中 2 条"} for stage in sorted(stages)]
-        projected = project_run_stages(events, status="paused")
+        projected = project_run_stages(events, status="failed")
         self.assertEqual({s.id for s in projected}, stages)
         self.assertTrue(all(s.details == ["命中 2 条"] for s in projected))
         event = StreamEvent(type="progress", run_id="r", sequence=1, stage="paper_searching", label="检索论文", round=4, detail="命中 2 条")
-        run = RunEnvelope(run_id="r", session_id="c", status="paused", payload={"text": "x"})
+        run = RunEnvelope(run_id="r", session_id="c", status="failed", payload={"text": "x"})
         hub = SimpleNamespace(stream_events_since=lambda **kw: [event] if kw["after_sequence"] == 0 else [])
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), is_disconnected=AsyncMock(return_value=False))
         lines = [json.loads(line) async for line in ndjson_event_stream(request=request, run_id="r", after_sequence=0, timeout_seconds=1, heartbeat_seconds=0, hub=hub, get_run=AsyncMock(return_value=run), sync_run=lambda _: None, to_run_view=lambda _: {}, is_authorized=lambda: True)]

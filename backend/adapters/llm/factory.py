@@ -17,7 +17,6 @@ async def open_model(*, settings: Settings, events, role: str, collect_metrics=F
     selected = settings.model_copy(deep=True)
     if role == "review":
         selected.model.thinking_mode = "none"
-        selected.model.decision_protocol = "text"
     try:
         key = load_key(selected)
     except PortError:

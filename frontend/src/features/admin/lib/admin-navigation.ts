@@ -12,7 +12,13 @@ export interface AdminNavigationGroup {
 // Pages are grouped by what the administrator is looking after, not by when
 // they were built.  Only pages with a real API and a complete journey appear.
 export const adminNavigationGroups: AdminNavigationGroup[] = [
-  { label: "运行", items: [{ label: "总览", to: "/admin/overview", end: true }] },
+  {
+    label: "运行",
+    items: [
+      { label: "总览", to: "/admin/overview", end: true },
+      { label: "可观测", to: "/admin/observability" },
+    ],
+  },
   { label: "用户", items: [{ label: "账户", to: "/admin/accounts" }] },
   {
     label: "能力与数据",

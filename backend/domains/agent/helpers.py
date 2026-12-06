@@ -1,15 +1,13 @@
-"""智能体主循环辅助函数：模式升级申请、步骤标题与断点恢复。"""
+"""智能体主循环辅助函数（v2：工作模式收敛、被替代技能拦截、断点恢复与交付校验）。"""
 
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 from backend.contracts.harness.execution import ExecutionState
-from backend.contracts.modules.loop import ActionRequest, ActionResult, ToolSpec
-from backend.contracts.modules.memory import TaskState
-from backend.contracts.modules.perception import ContextItem
+from backend.contracts.modules.loop import ActionRequest, ActionResult, LedgerMessage, ToolSpec
 from backend.contracts.schemas.core import Error, ModuleRequest
-
 
 EXTERNAL_RESEARCH_TOOLS = frozenset({
     "dynamic_rag_search",
@@ -99,33 +97,39 @@ def rebuild_active_skills(saved: ExecutionState, retained_results: list[dict], *
 
 async def recover_pending_writes(
     *,
-    retained_records: list[dict],
+    messages: list[LedgerMessage],
     retained_results: list[dict],
     execution_tools,
     run_id: str,
     account_id: str | None,
     conversation_id: str | None,
-    remember,
 ) -> None:
     known_results = {r["action_id"] for r in retained_results if isinstance(r, dict) and r.get("action_id")}
-    for raw in list(retained_records):
-        for pending in raw.get("body", {}).get("proposal", {}).get("action_requests", []):
-            if pending["action_id"] in known_results:
+    known_tool_msgs = {m.tool_call_id for m in messages if m.role == "tool" and m.tool_call_id}
+    for msg in list(messages):
+        if msg.role != "assistant" or not msg.tool_calls:
+            continue
+        for call in msg.tool_calls:
+            aid = call.get("id")
+            fn = call.get("function") or {}
+            tname = fn.get("name", "")
+            if not aid or (aid in known_results and aid in known_tool_msgs):
                 continue
             receipt = None
-            if pending["tool_name"] == "write" and execution_tools:
+            if tname == "write" and execution_tools:
+                args = json.loads(fn.get("arguments") or "{}")
                 receipt = await execution_tools.recover_write(
                     ModuleRequest(
                         run_id=run_id,
                         call_id=uuid4().hex,
-                        input=ActionRequest.model_validate(pending),
+                        input=ActionRequest(action_id=aid, tool_name=tname, arguments=args),
                         context={"account_id": account_id, "conversation_id": conversation_id},
                     )
                 )
             if receipt is None:
                 receipt = ActionResult(
-                    tool_name=pending["tool_name"],
-                    action_id=pending["action_id"],
+                    tool_name=tname,
+                    action_id=aid,
                     outcome="error",
                     result={
                         "status": "unavailable",
@@ -134,27 +138,39 @@ async def recover_pending_writes(
                     },
                 )
             retained_results.append(receipt.model_dump(mode="json"))
-            await remember("action", {"action": receipt.model_dump()}, retention="run")
-            known_results.add(receipt.action_id)
+            if aid not in known_tool_msgs:
+                from backend.domains.agent.ledger import encode_tool_result_for_ledger
+
+                content, meta = encode_tool_result_for_ledger(receipt)
+                messages.append(
+                    LedgerMessage(
+                        role="tool",
+                        tool_call_id=aid,
+                        tool_name=tname,
+                        origin_run_id=run_id,
+                        content=content,
+                        meta=meta,
+                    )
+                )
+                known_tool_msgs.add(aid)
 
 
-def restore_loop_guard(loop_guard, records: list[dict]) -> None:
-    """从已落盘的 ExecutionState.records 中恢复工具重复调用指纹计数。"""
-    for record in records:
-        body = record.get("body") or record.get("updates") or {}
-        saved_reqs = {
-            a["action_id"]: ActionRequest.model_validate(a)
-            for a in body.get("proposal", {}).get("action_requests", [])
-        }
-        receipt = body.get("action")
-        if receipt and receipt["action_id"] in saved_reqs:
-            parsed_res = ActionResult.model_validate(receipt)
-            if parsed_res.error is None or parsed_res.error.code != "tool_repeated":
-                loop_guard.note(saved_reqs[parsed_res.action_id], parsed_res)
+def restore_loop_guard_from_ledger(loop_guard, messages: list[LedgerMessage], retained_results: list[dict]) -> None:
+    by_id = {r["action_id"]: ActionResult.model_validate(r) for r in retained_results if isinstance(r, dict) and r.get("action_id")}
+    for msg in messages:
+        if msg.role != "assistant":
+            continue
+        for call in msg.tool_calls:
+            aid = call.get("id")
+            if aid and aid in by_id:
+                res = by_id[aid]
+                if res.error is None or res.error.code != "tool_repeated":
+                    fn = call.get("function") or {}
+                    req = ActionRequest(action_id=aid, tool_name=fn.get("name", ""), arguments=json.loads(fn.get("arguments") or "{}"))
+                    loop_guard.note(req, res)
 
 
-def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, durable: bool, remaining: float) -> float:
-    """计算单个认知模块或工具调用的超时预算（秒）。"""
+def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, remaining: float) -> float:
     timeout = settings.runtime.call_timeout_seconds
     if name == "reasoning":
         mode_timeout = settings.model.generation_mode.call_timeout_seconds
@@ -175,11 +191,10 @@ def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, du
             timeout = bash_t + 10.0
         else:
             timeout = settings.runtime.action_timeout_seconds or timeout
-    return min(timeout, settings.runtime.call_timeout_seconds if durable else remaining)
+    return min(timeout, remaining)
 
 
 def merge_active_skill_receipt(active_skills: list[dict], res: ActionResult, *, mode: str) -> list[dict]:
-    """根据 read_skill 成功回执更新生效技能清单并应用 supersedes 抑制。"""
     from backend.domains.agent.policies.skill_resolver import resolve_active_skills
 
     if res.tool_name != "read_skill" or res.outcome != "ok" or not isinstance(res.result, dict):
@@ -188,78 +203,12 @@ def merge_active_skill_receipt(active_skills: list[dict], res: ActionResult, *, 
     if not (isinstance(sid, str) and isinstance(ver, str)):
         return active_skills
     updated = [s for s in active_skills if s.get("skill_id") != sid]
-    updated.append(
-        {"skill_id": sid, "version": ver, "requires_work_mode": bool(res.result.get("requires_work_mode", True))}
-    )
+    updated.append({"skill_id": sid, "version": ver, "requires_work_mode": bool(res.result.get("requires_work_mode", True))})
     kept_ids = set(resolve_active_skills([s["skill_id"] for s in updated], mode=mode))
     return [s for s in updated if s["skill_id"] in kept_ids]
 
 
-def apply_memory_view(memory, compacted_ids: set[str], work: TaskState):
-    """按已提交压缩覆盖集与当前任务状态即时裁剪工作记忆视图。
-
-    常规未压缩轮次中，全部工具调用与结果已原样保留在 append-only 对话前缀中，
-    不再每轮注入并删除易变 task_state 以保持跨协议 Prompt Cache 严格前缀单调性。
-    """
-    memory.records = [r for r in memory.records if r.record_id not in compacted_ids]
-    memory.items = memory.records
-    memory.required_item_ids = [i for i in memory.required_item_ids if i not in compacted_ids]
-    has_work_state = bool(work.steps or work.blockers or work.goal)
-    memory.task_state = work if (has_work_state and (compacted_ids or work.blockers)) else None
-    return memory
-
-
-def build_loop_candidates(
-    material_candidates: list,
-    required_material_ids: list[str],
-    staged_inputs: list[dict],
-    continuation_guidance: list[str],
-    active_skills: list[dict],
-) -> tuple[list[ContextItem], list[str]]:
-    """构造单轮感知的宿主注入候选与必选 ID 清单。"""
-    staged_ids = {item.get("material_id") for item in staged_inputs if isinstance(item, dict) and item.get("material_id")}
-    loop_candidates = []
-    for candidate in material_candidates:
-        if staged_ids and getattr(candidate, "type", None) == "resource" and isinstance(getattr(candidate, "body", None), dict) and candidate.body.get("material_id") in staged_ids:
-            trimmed = candidate.model_copy(deep=True)
-            trimmed.body = {k: v for k, v in trimmed.body.items() if k not in {"units", "coverage"}}
-            trimmed.body["read_hint"] = "全文已挂载至工作区 inputs/*.md，请直接用 read 读取，勿重复调用 read_material。"
-            loop_candidates.append(trimmed)
-        else:
-            loop_candidates.append(candidate)
-    loop_required = list(required_material_ids)
-    if staged_inputs:
-        loop_candidates.append(
-            ContextItem(
-                id="staged-workspace-inputs",
-                type="message",
-                source="harness",
-                role="user",
-                kind="workspace.inputs",
-                body={
-                    "inputs": staged_inputs,
-                    "instruction": "绑定材料原件与全文 Markdown 已只读挂载到工作区 inputs/。请先用 read 读取 inputs/*.md 全文提取原稿信息，禁止对 inputs/ 写改、禁止重复调用 read_material 重读同名材料，也禁止反复向用户追问原稿已有字段。",
-                },
-            )
-        )
-        loop_required.append("staged-workspace-inputs")
-    if continuation_guidance:
-        loop_candidates.append(
-            ContextItem(
-                id="run-continuation-guidance",
-                type="message",
-                source="harness",
-                role="user",
-                kind="continuation_guidance",
-                body={"guidance": continuation_guidance},
-            )
-        )
-        loop_required.append("run-continuation-guidance")
-    return loop_candidates, loop_required
-
-
 def resolve_convergence_context_tokens(last_input_tokens: int, estimated_utf8_tokens: int) -> int:
-    """优先使用上游实测 input_tokens；缺失时按 UTF-8 字节约 3:1 折算，避免中文 3 字节高估误触发收敛。"""
     if int(last_input_tokens or 0) > 0:
         return int(last_input_tokens)
     return max(0, int(estimated_utf8_tokens or 0) // 3)
@@ -274,7 +223,6 @@ def should_converge_to_writing(
     tool_counts: dict[str, int],
     context_tokens: int = 0,
 ) -> bool:
-    """判断工作模式是否应关闭外部检索并收敛至撰稿与编译交付阶段。"""
     if mode != "work" or tool_counts.get("paper_compile", 0) > 0:
         return False
     has_paper_skill = any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills)
@@ -318,55 +266,14 @@ def maybe_superseded_skill_result(req: ActionRequest, active_skills: list[dict],
     )
 
 
-def build_execution_state(
-    *,
-    saved: ExecutionState,
-    retained_records: list[dict],
-    retained_results: list[dict],
-    work: TaskState,
-    tool_counts: dict[str, int],
-    compacted_ids: set[str],
-    completed_units: int,
-    material_catalog,
-    run_id: str,
-    stop_reason: str | None,
-    delivered_stages: list[str],
-    remaining_work: list[str],
-    recovery_mode: str | None,
-    compaction_requested: bool,
-    context_compaction_count: int,
-    source_refs: list[dict],
-    active_skills: list[dict],
-    continuation_guidance: list[str],
-    continuation,
-    artifacts: list[dict] | None = None,
-) -> dict:
-    return ExecutionState(
-        records=retained_records,
-        tool_results=retained_results,
-        task_state=work,
-        tool_counts=tool_counts,
-        compacted_record_ids=sorted(compacted_ids),
-        rounds_completed=completed_units,
-        material_coverage=material_catalog.coverage_for(run_id) if material_catalog else [],
-        stop_reason=stop_reason,
-        context_resources=material_catalog.context_resources_for(run_id) if material_catalog else [],
-        delivered_stages=delivered_stages,
-        remaining_work=remaining_work,
-        material_statuses=(
-            {k: parsed.manifest.status for k, parsed in material_catalog.runs.get(run_id, {}).items()}
-            if material_catalog
-            else {}
-        ),
-        recovery_mode=recovery_mode,
-        recovery_attempts=saved.recovery_attempts,
-        compaction_requested=compaction_requested,
-        context_compaction_count=context_compaction_count,
-        source_refs=source_refs,
-        active_skills=active_skills,
-        continuation_guidance=continuation_guidance,
-        workspace_baseline=saved.workspace_baseline,
-        workspace_baseline_origin=saved.workspace_baseline_origin,
-        artifacts=artifacts if artifacts is not None else list(saved.artifacts),
-        model_continuation=continuation.export_run_state(run_id) if continuation else {},
-    ).model_dump(mode="json")
+def build_delivery_check(active_skills: list[dict], tool_counts: dict[str, int], artifacts: list[dict], available_tools: set[str]) -> dict | None:
+    if not any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills):
+        return None
+    exts = {str(a.get("name") or "").lower().rsplit(".", 1)[-1] for a in artifacts if isinstance(a, dict) and int(a.get("size_bytes") or 0) > 0 and "." in str(a.get("name") or "")}
+    three_needed = {"information_card_search", "dynamic_rag_search", "search_cases"} & available_tools
+    three_done = all(tool_counts.get(t, 0) > 0 for t in three_needed) if three_needed else True
+    return {
+        "paper_pdf_ok": "pdf" in exts,
+        "paper_docx_ok": "docx" in exts or "docm" in exts,
+        "three_corpus_checked": three_done,
+    }

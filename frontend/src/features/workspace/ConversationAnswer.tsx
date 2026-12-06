@@ -203,12 +203,10 @@ export function ConversationAnswer({
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const visibleContent = visibleAnswerContent(message.content);
   const actions = visibleAnswerActions({ ...message, content: visibleContent }, card?.status);
-  const showBoundaryBanner = Boolean(isLatest && (message.status === "failed" || message.status === "paused"));
+  const showBoundaryBanner = Boolean(isLatest && message.status === "failed");
   const bannerCopy = (
     message.recovery?.message ||
-    (message.status === "paused"
-      ? "当前内容与工作区文件已保留。点击“继续”即可继续完成。"
-      : "当前模型暂时未能完成本次生成，请换一种模型尝试。")
+    "当前模型暂时未能完成本次生成，请换一种模型尝试。"
   ).replace(/可以继续处理。?$/, "点击“继续”即可继续完成。");
   const suggestSwitchModel = bannerCopy.includes("换一种模型") || bannerCopy.includes("切换其他模型");
   const showQuickContinueBtn = Boolean(
@@ -244,7 +242,6 @@ export function ConversationAnswer({
         observedAt={card?.observedAt}
         concise={conciseProcess}
       />
-      {message.status === "paused" && message.content && <span className="ws-incomplete-label">未完成 · 已保留正文</span>}
       <StreamingAnswer text={message.content} live={card?.state === "receiving"} onSource={onOpenSources} />
       <SourceSummary sources={message.sources} onOpen={onOpenSources} />
       {shouldShowDeliveryFiles(card?.status ?? message.status) && (
@@ -258,7 +255,6 @@ export function ConversationAnswer({
           onRetry={onRetry}
         />
       )}
-      {message.status === "pausing" && <div className="ws-run-status" role="status">正在保存当前进度，请稍候…</div>}
       {showBoundaryBanner && (
         <div className="ws-continue-banner" role="status">
           <span className="ws-continue-dot" aria-hidden="true" />

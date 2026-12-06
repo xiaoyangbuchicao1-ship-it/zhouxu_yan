@@ -90,7 +90,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
     const selectedMode = thinkingMode;
     const selectedProfileId = modelProfileId.trim() || modelCatalogData?.default_profile_id || undefined;
     const selectionEventId = modelSwitchEvents[id || "new"]?.id;
-    if (!question || submitLock.current || preparing || turn?.state === "receiving" || turn?.state === "pausing" || uploads.some((u) => !u.error) || question.length > 50000) return;
+    if (!question || submitLock.current || preparing || turn?.state === "receiving" || uploads.some((u) => !u.error) || question.length > 50000) return;
     if (turn?.state === "waiting" && turn.inputRequest?.kind === "mode_upgrade") {
       setNotice("补充要求已保留，请点击上方选项确认是否升级工作模式。");
       return;
@@ -240,14 +240,13 @@ export function useWorkspaceActions(deps: ActionDeps) {
     }
   }
 
-  async function control(cancelRequested = false) {
+  async function control() {
     if (!turn?.runId || !id) return;
     try {
-      const { run } = await (cancelRequested ? api.cancel : api.pause)(turn.runId, id);
+      const { run } = await api.cancel(turn.runId, id);
       controllers.current[run.run_id]?.abort();
       delete controllers.current[run.run_id];
       await applyRun(id, run);
-      if (!cancelRequested && run.status === "pausing") observe(id, run.run_id);
       await refresh();
     } catch (e) {
       report(e);
@@ -257,7 +256,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
   async function deleteConversation(conversationId: string) {
     const { snapshot } = await api.snapshot(conversationId);
     const activeRuns = snapshot.runs.filter((run) =>
-      ["queued", "preparing", "running", "waiting_user", "pausing", "resuming", "retrying"].includes(run.status),
+      ["queued", "running", "waiting_user"].includes(run.status),
     );
     activeRuns.sort((left, right) => (left.status === "queued" ? 0 : 1) - (right.status === "queued" ? 0 : 1));
     for (const run of activeRuns) {

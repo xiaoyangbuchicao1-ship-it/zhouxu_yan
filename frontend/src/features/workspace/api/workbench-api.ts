@@ -3,9 +3,8 @@ import { createClientRequestId } from "../../../shared/lib/client-request-id.ts"
 /* The HTTP adapter validates the versioned Workbench contract at the boundary. */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type RunStatus =
-  | "queued" | "preparing" | "running" | "waiting_user" | "pausing"
-  | "paused" | "resuming" | "retrying" | "succeeded"
-  | "failed" | "cancelled";
+  | "queued" | "running" | "waiting_user"
+  | "succeeded" | "failed" | "cancelled";
 export type ConversationMode = "chat" | "work";
 export interface RunRecovery { mode: "none" | "checkpoint" | "fresh_attempt"; can_continue: boolean; can_retry: boolean; message?: string | null; }
 
@@ -272,10 +271,7 @@ export function workbenchApi(token: string, lifetime?: AbortSignal) {
     snapshot: async (id: string, signal?: AbortSignal) => ({ snapshot: await request<SessionSnapshot>(`${conversationPath(id)}/snapshot`, {}, signal) }),
     models: (signal?: AbortSignal) => request<ModelCatalog>("/workspace/models", {}, signal),
     cancel: (runId: string, conversationId: string) => request<RunCommandResponse>(`${runPath(runId)}/cancel`, { method: "POST", body: JSON.stringify({ conversation_id: conversationId }) }),
-    continueRun: (runId: string, conversationId: string, guidance?: string, attachedIds: string[] = []) => request<RunCommandResponse>(`${runPath(runId)}/continue`, { method: "POST", body: JSON.stringify({ conversation_id: conversationId, ...(guidance?.trim() ? { guidance: guidance.trim() } : {}), ...(attachedIds.length ? { attached_material_ids: attachedIds } : {}) }) }),
-    pause: (runId: string, conversationId: string) => request<RunCommandResponse>(`${runPath(runId)}/pause`, { method: "POST", body: JSON.stringify({ conversation_id: conversationId }) }),
     resume: (runId: string, conversationId: string, requestId: string, answer: unknown, attachedIds: string[] = [], guidance?: string) => request<RunCommandResponse>(`${runPath(runId)}/resume`, { method: "POST", body: JSON.stringify({ conversation_id: conversationId, request_id: requestId, answer, attached_material_ids: attachedIds, guidance }) }),
-    steer: (runId: string, conversationId: string, text: string, materialIds: string[] = [], attachedIds: string[] = [], facts: TaskContextFacts = {}) => request<RunCommandResponse>(`${runPath(runId)}/steer`, { method: "POST", body: JSON.stringify({ conversation_id: conversationId, text, facts, constraints: [], material_ids: materialIds, attached_material_ids: attachedIds }) }),
     async stream(conversationId: string, runId: string, onEvent: (event: StreamEvent) => void, signal: AbortSignal, after = 0) {
       const response = await fetch(`${base}${conversationPath(conversationId)}/events?run_id=${segment(runId)}&after_sequence=${after}`, { headers: { Authorization: `Bearer ${token}` }, signal, credentials: "omit", cache: "no-store" });
       if (!response.ok) { const data = await response.json().catch(() => undefined); throw new WorkbenchError(messageFor(response.status, data?.detail), response.status); }

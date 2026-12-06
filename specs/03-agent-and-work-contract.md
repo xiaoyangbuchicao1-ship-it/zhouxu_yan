@@ -116,6 +116,14 @@
 - **WHEN** 模型调用 `read_skill` 时传入带 `v` 前缀（如 `"v1"`）、整数主版本（如 `4` 对应 `"4.0"`）或多余引号（如 `'"4.0"'`）的版本号，或空串 / `"SKILL.md"` 作为 `resource`
 - **THEN** `SkillReadTool` 归一化后正常读取对应内置技能正文，不误报 `invalid_arguments` 造成多轮纠偏空转；聊天模式下 `request_work_mode` 工具描述明确说明只读检索类 Skill 已直接开放、无需申请升级工作模式，防止普通法条问答误触发“等待你的补充”；在 `work` 模式下当已激活技能（如 `csl-law-paper-generator`）通过 `supersedes` 覆盖某只读研究技能时，直接返回轻量 `superseded` 回执而非再次把整份旧技能正文塞入上下文。
 
+### Requirement C22: v2 极简内核——Append-Only 单一消息流、原生协议与两道上下文防线
+- **WHEN** `Harness` 在 v2 架构下执行任意对话或工作模式 Run
+- **THEN** 智能体内核直接基于严格 Append-Only 的 `MessageLedger`（`system` + 锁定 `tools` + 历史 + 当轮尾追加消息）运行，彻底移除 `InMemoryMemory`、`TextPerception`、`ContextItem`、`context-inventory`、`active-skill-state` 每轮重写机制，以及 `deliver_response` 人工控制工具与 `DeliveryText` 状态机，全面回归 DeepSeek / OpenAI Responses / Anthropic Messages 原生文本流与原生工具调用；统一由 `prompt_policy` 单一真相源基于 `mode` + `tools` + `SkillRegistry` 生成一致系统提示词，确保 `chat` 模式不误弹“升级工作模式”。
+- **WHEN** 上下文持续增长
+- **THEN** 除第一道 `work` 论文收口防线（C8：`round_index >= 14` / 外部检索 `>= 20` / 实测 `input_tokens >= 110,000` 且外部检索 `>= 4`）外，配置第二道兜底压缩防线：无论模型标称窗口大小（含 1M 上下文），一旦上游实测 `input_tokens >= 165,000`（无实测值时按 `// 3` 折算）或触发预算硬限，立即执行 `ContextCompactor` 将旧历史**一次压透至 ~45,000 tokens**（强制保留工作区文件指针、已激活 Skill ID、任务目标结构化摘要及最近 2 轮完整工具往返），并把压缩前/后 Token 与触发事件持久化到 `model_calls`。
+- **WHEN** 每一轮向模型发起调用或执行工具调用
+- **THEN** 内核计算当轮稳定前缀哈希 `prefix_hash` 并比对同 Run 上一轮检测是否发生非预期前缀失效（`prefix_invalidated`），并将每次模型尝试（含 TTFT、4 项 Token、命中率、前缀失效、压缩标记、脱敏上游错误）写入热账 `model_calls`、工具明细（含 `round_index`、脱敏入参/回执摘要与 `hit_count`）写入 `tool_calls`，Run 终态（`succeeded / failed / cancelled`）结算写入 `run_telemetry_summary`；彻底移除 `pause / pausing / steer / continue_run / queue` 残留调度状态机。
+
 ### Requirement C21: 三协议统一严格 Append-Only 缓存前缀、锁定工具表与缓存遥测
 - **WHEN** `Harness` 执行多轮 Run（涵盖 `deepseek_chat_completions`、`openai_responses`、`anthropic_messages`）
 - **THEN** `available_tools` 在第 1 轮调用模型前即一次性锁定（存在 `material_catalog` 时首轮即声明 `read_material`/`search_material`），运行中途严禁通过追加材料工具或剔除收敛/重复工具修改发送给模型的 `tools` 列表；工具收敛与限流由执行层 `exhausted_tools` 拦截，交付门禁按 `available_tools - exhausted_tools` 判定，确保跨轮 `tools` 序列逐字节不变；未发生压缩或阻塞的常规轮次严格保持 **Append-Only 前缀单调性**（上一轮完整消息序列必须为下一轮的逐字节严格前缀，不再每轮删除并重写易变的 `task-state`、`context-inventory` 或 `active-skill-state` 尾部块）；`work` 模式已挂载至 `inputs/*.md` 的绑定材料不再引导重复调用 `read_material` 全文重读。

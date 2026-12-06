@@ -4,8 +4,7 @@ from pydantic import SecretStr
 
 from backend.config.settings import load_settings
 from backend.contracts.model_context import ModelCapabilities
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput
-from backend.contracts.modules.perception import ContextAssembly, ContextItem
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput
 from backend.contracts.schemas.core import ModuleRequest
 from backend.adapters.llm.deepseek import DeepSeekModel
 from backend.adapters.storage.memory_events import MemoryEventSink
@@ -20,7 +19,6 @@ class OpenAICompatibleProtocolTests(unittest.TestCase):
         settings.model.endpoint = "https://relay.example/v1/chat/completions"
         settings.model.allowed_hosts = ["relay.example"]
         settings.model.thinking_mode = "none"
-        settings.model.decision_protocol = "text"
         settings.model_capabilities["gpt-6.1-sol"] = ModelCapabilities(
             provider="relay",
             model_id="gpt-6.1-sol",
@@ -38,19 +36,9 @@ class OpenAICompatibleProtocolTests(unittest.TestCase):
             run_id="run",
             call_id="call",
             input=ReasoningInput(
-                perceived=PerceivedContext(
-                    run_id="run",
-                    items=[
-                        ContextItem(
-                            id="current-user",
-                            type="message",
-                            source="user",
-                            role="user",
-                            body={"goal": "你好"},
-                        )
-                    ],
-                    assembly=ContextAssembly(),
-                ),
+                run_id="run",
+                system_prompt="测试助手。",
+                messages=[LedgerMessage(role="user", content="你好")],
                 tools=[],
             ),
         )
@@ -58,7 +46,7 @@ class OpenAICompatibleProtocolTests(unittest.TestCase):
         self.assertEqual(payload["model"], "gpt-6.1-sol")
         self.assertNotIn("thinking", payload)
         self.assertNotIn("reasoning_effort", payload)
-        self.assertNotIn("tool_choice", payload)
+        self.assertEqual(payload["tool_choice"], "auto")
 
         # Enabling a verified Chat effort must change the actual packet too.
         settings.model.relay_effort_supported = True
@@ -80,9 +68,9 @@ class OpenAICompatibleProtocolTests(unittest.TestCase):
             run_id="run",
             call_id="call",
             input=ReasoningInput(
-                perceived=PerceivedContext(
-                    run_id="run", items=[], assembly=ContextAssembly()
-                ),
+                run_id="run",
+                system_prompt="测试助手。",
+                messages=[],
                 tools=[],
             ),
         )

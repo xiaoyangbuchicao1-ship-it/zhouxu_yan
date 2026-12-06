@@ -57,17 +57,13 @@ export function RunProgress({
     ? "正在恢复连接"
     : live
       ? readableHeaderLabel(liveActionLabel ?? "正在处理")
-      : status === "paused"
-        ? "已暂停"
-        : status === "pausing"
-          ? "正在暂停"
-          : status === "waiting_user"
-            ? "等待你确认"
-            : status === "failed"
-              ? "处理未完成"
-              : status === "cancelled"
-                ? "已取消"
-                : "已完成";
+      : status === "waiting_user"
+        ? "等待你确认"
+        : status === "failed"
+          ? "处理未完成"
+          : status === "cancelled"
+            ? "已取消"
+            : "已完成";
 
   const totalDetailCount = renderedStages.reduce((sum, stage) => sum + stage.details.length, 0);
   const stepCount = Math.max(renderedStages.length, totalDetailCount);
@@ -79,7 +75,7 @@ export function RunProgress({
         {live ? <ActivityIndicator /> : <span className="ws-progress-status-dot" />}
       </span>
       <span className="ws-progress-label">{label}</span>
-      {total != null && status !== "pausing" && <time>{formatDuration(total)}</time>}
+      {total != null && <time>{formatDuration(total)}</time>}
       {canExpand && <span className="ws-progress-toggle" aria-label={open ? "收起步骤" : "查看步骤"}>{stepCount} 个步骤<ChevronDown size={13} aria-hidden="true" /></span>}
     </>
   );

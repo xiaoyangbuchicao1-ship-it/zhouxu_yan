@@ -12,6 +12,7 @@ import AdminLoginPage from "../features/auth/AdminLoginPage";
 import { AdminApiError } from "../features/admin/api/admin-api";
 import AdminLayout from "../features/admin/AdminLayout";
 import AdminOverviewPage from "../features/admin/AdminOverviewPage";
+import AdminObservabilityPage from "../features/admin/observability/AdminObservabilityPage";
 import AdminAccountsPage from "../features/admin/accounts/AdminAccountsPage";
 import AdminAccountConversationsPage from "../features/admin/conversations/AdminAccountConversationsPage";
 import AdminConversationDetailPage from "../features/admin/conversations/AdminConversationDetailPage";
@@ -61,6 +62,7 @@ export default function App() {
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<Navigate to="/admin/overview" replace />} />
               <Route path="overview" element={<AdminOverviewPage />} />
+              <Route path="observability" element={<AdminObservabilityPage />} />
               <Route path="accounts" element={<AdminAccountsPage />} />
               <Route path="accounts/:accountId/conversations" element={<AdminAccountConversationsPage />} />
               <Route path="accounts/:accountId/conversations/:conversationId" element={<AdminConversationDetailPage />} />

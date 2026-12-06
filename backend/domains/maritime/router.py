@@ -35,7 +35,7 @@ async def _authorized_artifact(request: Request, user, run_id: str, artifact_id:
         run = await coordinator.scheduler.get_run(session_id=conversation_id, run_id=run_id)
     except SchedulerCommandError:
         raise AppError("run_not_found", status_code=404) from None
-    if run.account_id != user.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "paused", "failed"}:
+    if run.account_id != user.id or run.conversation_id != conversation_id or run.status not in {"succeeded", "cancelled", "failed"}:
         raise AppError("run_not_found", status_code=404)
     raw = run.execution_state.get("artifacts", []) if isinstance(run.execution_state, dict) else []
     selected = next((i for i in raw if isinstance(i, dict) and i.get("artifact_id") == artifact_id), None)

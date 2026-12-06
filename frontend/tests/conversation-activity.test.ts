@@ -165,19 +165,16 @@ test("visible active chat completes cleanly without creating an unread badge", (
   assert.equal(settled.nextPrevMap[chatId].active, false);
 });
 
-test("waiting_user, paused, and continuable failed cards are preserved until server status changes", () => {
+test("waiting_user and failed cards are preserved until server status changes", () => {
   const now = 500_000;
   const chatWait = "conv-waiting";
-  const chatPaused = "conv-paused";
   const chatFailed = "conv-failed";
   const conversations = [
     { id: chatWait, active_run_count: 1, latest_run_id: "run-wait", latest_run_status: "waiting_user" },
-    { id: chatPaused, active_run_count: 0, latest_run_id: "run-pause", latest_run_status: "paused" },
     { id: chatFailed, active_run_count: 0, latest_run_id: "run-fail", latest_run_status: "failed" },
   ];
   const cards = {
     "run-wait": { conversationId: chatWait, runId: "run-wait", status: "waiting_user", observedAt: now - 60_000 },
-    "run-pause": { conversationId: chatPaused, runId: "run-pause", status: "paused", observedAt: now - 60_000 },
     "run-fail": { conversationId: chatFailed, runId: "run-fail", status: "failed", observedAt: now - 60_000 },
   };
 
@@ -186,7 +183,6 @@ test("waiting_user, paused, and continuable failed cards are preserved until ser
     cards,
     {
       [chatWait]: { runId: "run-wait", status: "waiting_user", active: false },
-      [chatPaused]: { runId: "run-pause", status: "paused", active: false },
       [chatFailed]: { runId: "run-fail", status: "failed", active: false },
     },
     chatWait,
@@ -198,13 +194,11 @@ test("waiting_user, paused, and continuable failed cards are preserved until ser
 
   const activity = computeConversationActivity(conversations, cards, {}, chatWait, new Set(), now);
   assert.equal(activity[chatWait], "attention");
-  assert.equal(activity[chatPaused], "attention");
 
   // Once the server status changes or a background chat starts a newer run, evict the stale card.
   const evicted = reconcileConversationTransitions(
     [
       { id: chatWait, active_run_count: 1, latest_run_id: "run-wait", latest_run_status: "running" },
-      { id: chatPaused, active_run_count: 0, latest_run_id: "run-pause", latest_run_status: "cancelled" },
       { id: chatFailed, active_run_count: 1, latest_run_id: "run-fail-2", latest_run_status: "running" },
     ],
     cards,
@@ -214,5 +208,5 @@ test("waiting_user, paused, and continuable failed cards are preserved until ser
     true,
     now + 5_000,
   );
-  assert.deepEqual(evicted.staleCardRunIds.sort(), ["run-fail", "run-pause", "run-wait"]);
+  assert.deepEqual(evicted.staleCardRunIds.sort(), ["run-fail", "run-wait"]);
 });

@@ -6,18 +6,13 @@ import unittest
 import httpx
 from pydantic import SecretStr
 
-from backend.config.settings import load_settings
-from backend.contracts.model_context import ModelCapabilities
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, ToolSpec
-from backend.contracts.modules.perception import (
-    ContextAssembly,
-    ContextItem,
-    ContextLink,
-)
-from backend.contracts.schemas.core import ModuleRequest, PortError
 from backend.adapters.llm.anthropic import AnthropicMessagesModel
 from backend.adapters.llm.gemini import GeminiNativeModel
 from backend.adapters.storage.memory_events import MemoryEventSink
+from backend.config.settings import load_settings
+from backend.contracts.model_context import ModelCapabilities
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput, ToolSpec
+from backend.contracts.schemas.core import ModuleRequest, PortError
 
 
 def settings_for(protocol):
@@ -28,7 +23,6 @@ def settings_for(protocol):
     settings.model.endpoint = "https://native.example/v1/messages" if protocol == "anthropic_messages" else "https://native.example/v1beta/models/native-test:generateContent"
     settings.model.allowed_hosts = ["native.example"]
     settings.model.thinking_mode = "high"
-    settings.model.decision_protocol = "text"
     settings.prompts = {key: "" for key in settings.prompts}
     settings.model_capabilities["native-test"] = ModelCapabilities(
         provider="relay", model_id="native-test", version_or_alias="test",
@@ -40,22 +34,40 @@ def settings_for(protocol):
     return settings
 
 
-def request_with(items=None):
-    return ModuleRequest(run_id="native-run", call_id="native-call", input=ReasoningInput(
-        perceived=PerceivedContext(run_id="native-run", assembly=ContextAssembly(), items=items or [ContextItem(id="current-user", type="message", source="user", role="user", body={"goal": "你好"})]),
-        tools=[ToolSpec(name="search", description="Search", parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})],
-    ))
-
-
 def current_user():
-    return ContextItem(id="current-user", type="message", source="user", role="user", body={"goal": "你好"})
+    return LedgerMessage(role="user", name="current_user_request", origin_run_id="native-run", content="你好")
+
+
+def request_with(items=None):
+    return ModuleRequest(
+        run_id="native-run",
+        call_id="native-call",
+        input=ReasoningInput(
+            run_id="native-run",
+            system_prompt="你是研究助手。",
+            messages=items if items is not None else [current_user()],
+            tools=[ToolSpec(name="search", description="Search", parameters={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]})],
+        ),
+    )
 
 
 def tool_results(decision):
-    calls = [action.model_dump() for action in decision.action_requests]
+    calls = [
+        {"id": a.action_id, "type": "function", "function": {"name": a.tool_name, "arguments": json.dumps(a.arguments, ensure_ascii=False)}}
+        for a in decision.action_requests
+    ]
     return [
-        ContextItem(id="calls", type="tool_call", source="reasoning", role="assistant", origin_run_id="native-run", body={"calls": calls}),
-        *[ContextItem(id=f"result-{index}", type="tool_result", source="action", role="tool", origin_run_id="native-run", body={**action, "result": {"text": "找到资料"}}, links=[ContextLink(relation="responds_to", target_id="calls")]) for index, action in enumerate(calls)],
+        LedgerMessage(role="assistant", origin_run_id="native-run", tool_calls=calls),
+        *[
+            LedgerMessage(
+                role="tool",
+                tool_call_id=a.action_id,
+                tool_name=a.tool_name,
+                origin_run_id="native-run",
+                content=json.dumps({"text": "找到资料"}, ensure_ascii=False),
+            )
+            for a in decision.action_requests
+        ],
     ]
 
 
@@ -91,16 +103,13 @@ class NativeProviderTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(result.action_requests[0].arguments, initial)
                         self.assertEqual(result.action_requests[0].action_id, "hello-call")
 
-    async def test_claude_delivery_tool_ignores_empty_argument_delta(self):
+    async def test_claude_native_text_stream_delivers_answer(self):
         settings = settings_for("anthropic_messages")
-        settings.model.decision_protocol = "explicit"
-        name = settings.model.delivery_tool
         events = [
-            {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "delivery-call", "name": name, "input": {}}},
-            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": ""}},
-            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"text":"你好"}'}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "你好"}},
             {"type": "content_block_stop", "index": 0},
-            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
             {"type": "message_stop"},
         ]
         deltas = []
@@ -157,7 +166,6 @@ class NativeProviderTests(unittest.IsolatedAsyncioTestCase):
             checkpoint = model.export_run_state("native-run")
         async with AnthropicMessagesModel(settings, SecretStr("test-key"), MemoryEventSink()) as restored:
             restored.restore_run_state("native-run", checkpoint)
-            # Real rounds resend the original request, so the signed prefix is unchanged.
             packet = restored._payload(request_with([current_user(), *tool_results(decision)]))
             blocks = packet["messages"][1]["content"]
             self.assertEqual(blocks[0], {"type": "thinking", "thinking": "private-thinking", "signature": "signed-frame"})
@@ -188,19 +196,16 @@ class NativeProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("authorization", seen[0].headers)
             self.assertTrue(str(seen[0].url).endswith(":streamGenerateContent?alt=sse"))
             self.assertNotIn("stream", json.loads(seen[0].content))
-            self.assertEqual(
-                json.loads(seen[0].content)["generationConfig"]["thinkingConfig"],
-                {"thinkingLevel": "high"},
-            )
+            self.assertEqual(json.loads(seen[0].content)["generationConfig"]["thinkingConfig"], {"thinkingLevel": "high"})
             self.assertEqual(len({action.action_id for action in decision.action_requests}), 2)
             checkpoint = model.export_run_state("native-run")
         async with GeminiNativeModel(settings, SecretStr("test-key"), MemoryEventSink()) as restored:
             restored.restore_run_state("native-run", checkpoint)
-            packet = restored._payload(request_with(tool_results(decision)))
-            parts = packet["contents"][0]["parts"]
+            packet = restored._payload(request_with([current_user(), *tool_results(decision)]))
+            parts = packet["contents"][1]["parts"]
             self.assertEqual(parts[0]["thoughtSignature"], "thought-sig")
             self.assertEqual(parts[2]["thoughtSignature"], "call-sig")
-            results = packet["contents"][1]["parts"]
+            results = packet["contents"][2]["parts"]
             self.assertEqual([part["functionResponse"]["name"] for part in results], ["search", "search"])
             self.assertEqual(results[0]["functionResponse"]["id"], "upstream-id")
             self.assertNotIn("id", results[1]["functionResponse"])
@@ -240,29 +245,6 @@ class NativeProviderTests(unittest.IsolatedAsyncioTestCase):
                     decision = await model.decide(request_with())
                     self.assertTrue(decision.incomplete)
                     self.assertEqual(decision.finish_reason, "length")
-
-    async def test_delivered_control_turn_replays_with_receipt_and_original_signature(self):
-        for cls, protocol in [(AnthropicMessagesModel, "anthropic_messages"), (GeminiNativeModel, "google_generative_language")]:
-            with self.subTest(protocol=protocol):
-                settings = settings_for(protocol)
-                settings.model.decision_protocol = "explicit"
-                name = settings.model.delivery_tool
-                if protocol == "anthropic_messages":
-                    response = {"content": [{"type": "thinking", "thinking": "private", "signature": "signed"}, {"type": "tool_use", "id": "delivery-id", "name": name, "input": {"text": "你好"}}], "stop_reason": "tool_use"}
-                else:
-                    response = {"candidates": [{"content": {"parts": [{"functionCall": {"id": "delivery-id", "name": name, "args": {"text": "你好"}}, "thoughtSignature": "signed"}]}, "finishReason": "STOP"}]}
-                async with cls(settings, SecretStr("test-key"), MemoryEventSink(), transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response))) as model:
-                    decision = await model.decide(request_with())
-                    self.assertEqual(decision.answer, "你好")
-                    history = ContextItem(id="answer", type="message", source="reasoning", role="assistant", kind="answer", origin_run_id="native-run", body={"kind": "answer", "text": "你好"})
-                    if protocol == "anthropic_messages":
-                        packet = model._payload(request_with([current_user(), history]))
-                        self.assertEqual(packet["messages"][1]["content"][0]["signature"], "signed")
-                        self.assertEqual(packet["messages"][2]["content"][0]["tool_use_id"], "delivery-id")
-                    else:
-                        packet = model._payload(request_with([history]))
-                        self.assertEqual(packet["contents"][0]["parts"][0]["thoughtSignature"], "signed")
-                        self.assertEqual(packet["contents"][1]["parts"][0]["functionResponse"]["name"], name)
 
 
 if __name__ == "__main__":

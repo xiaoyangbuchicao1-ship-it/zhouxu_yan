@@ -12,12 +12,11 @@ class RunControl:
 
     def __init__(self):
         self._cancel_requested = Event()
-        self._reason: Literal["pause", "cancel", "steer"] | None = None
+        self._reason: Literal["cancel"] | None = None
         self.checkpoint = None
         self.graph_progress = None
 
-    def cancel(self, reason: Literal["pause", "cancel", "steer"] = "pause") -> None:
-        """Request cooperative cancellation of the current execution."""
+    def cancel(self, reason: Literal["cancel"] = "cancel") -> None:
         self._cancel_requested.set()
         self._reason = reason
 
@@ -26,7 +25,7 @@ class RunControl:
         return self._cancel_requested.is_set()
 
     @property
-    def reason(self) -> Literal["pause", "cancel", "steer"] | None:
+    def reason(self) -> Literal["cancel"] | None:
         return self._reason
 
     async def read(self, operation):

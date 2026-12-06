@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 
-from backend.adapters.llm.deepseek_codec import infer_run_mode
+from backend.adapters.llm.codec_openai_chat import infer_run_mode
 from backend.adapters.llm.protocols import NativeProtocolModel
 
 
@@ -24,7 +24,6 @@ class GeminiNativeModel(NativeProtocolModel):
         return endpoint.removesuffix(":generateContent") + ":streamGenerateContent?alt=sse"
 
     def _stream_payload(self, request):
-        # Gemini selects SSE through the method/query, not a Chat `stream` field.
         return self._payload(request)
 
     @staticmethod
@@ -45,12 +44,12 @@ class GeminiNativeModel(NativeProtocolModel):
         return result
 
     def _gemini_contents(self, request):
-        system, contents, call_targets = [], [], {}
+        sys_text = (request.input.system_prompt or "").strip() or self.settings.prompts.get("system", "")
+        system = self._content_parts(sys_text) if sys_text else []
+        contents, call_targets = [], {}
         for message in self._messages(request):
             role = message["role"]
-            control_results = []
             if role == "system":
-                system.extend(self._content_parts(message["content"]))
                 continue
             if role == "tool":
                 target = call_targets[message["tool_call_id"]]
@@ -65,16 +64,7 @@ class GeminiNativeModel(NativeProtocolModel):
                 if frame is not None:
                     parts = deepcopy(frame)
                     native_calls = [part["functionCall"] for part in parts if "functionCall" in part]
-                    if native_calls and not calls:
-                        controls = {self.settings.model.delivery_tool, self.settings.model.clarification_tool}
-                        if any(call["name"] not in controls for call in native_calls):
-                            raise ValueError("gemini_tool_frame_mismatch")
-                        for call in native_calls:
-                            result = {"name": call["name"], "response": {"result": "Application accepted this control result."}}
-                            if "id" in call:
-                                result["id"] = call["id"]
-                            control_results.append({"functionResponse": result})
-                    elif len(native_calls) != len(calls):
+                    if len(native_calls) != len(calls):
                         raise ValueError("gemini_tool_frame_mismatch")
                     for call, native_call in zip(calls, native_calls):
                         call_targets[call["id"]] = native_call
@@ -92,8 +82,6 @@ class GeminiNativeModel(NativeProtocolModel):
                 contents[-1]["parts"].extend(parts)
             else:
                 contents.append({"role": role, "parts": parts})
-            if control_results:
-                contents.append({"role": "user", "parts": control_results})
         return ({"parts": system} if system else None), contents
 
     def _payload(self, request):
@@ -115,7 +103,18 @@ class GeminiNativeModel(NativeProtocolModel):
             packet["generationConfig"]["temperature"] = cfg.temperature
         tools = self._tools(request.input)
         if tools:
-            packet["tools"] = [{"functionDeclarations": [{"name": tool["function"]["name"], "description": tool["function"].get("description", ""), "parametersJsonSchema": tool["function"]["parameters"]} for tool in tools]}]
+            packet["tools"] = [
+                {
+                    "functionDeclarations": [
+                        {
+                            "name": tool["function"]["name"],
+                            "description": tool["function"].get("description", ""),
+                            "parametersJsonSchema": tool["function"]["parameters"],
+                        }
+                        for tool in tools
+                    ]
+                }
+            ]
         return packet
 
     def _response_frame(self, data):
@@ -142,7 +141,7 @@ class GeminiNativeModel(NativeProtocolModel):
         return message, finish, data.get("usageMetadata", {}).get("totalTokenCount")
 
     def _stream_state(self, request):
-        return {"parts": [], "finishReason": None, "usageMetadata": {}, "explicit": self._explicit(request.input.purpose)}
+        return {"parts": [], "finishReason": None, "usageMetadata": {}}
 
     def _consume_event(self, state, event):
         if "error" in event or event.get("promptFeedback", {}).get("blockReason"):
@@ -159,16 +158,9 @@ class GeminiNativeModel(NativeProtocolModel):
             state["finishReason"] = candidate["finishReason"]
         visible = []
         for part in candidate.get("content", {}).get("parts", []):
-            # Keep every provider part intact so its signature stays attached to
-            # the original text/function call when the next turn is assembled.
             state["parts"].append(deepcopy(part))
             if isinstance(part.get("text"), str) and not part.get("thought"):
                 visible.append(part["text"])
-            call = part.get("functionCall")
-            if state["explicit"] and call and call["name"] == self.settings.model.delivery_tool:
-                text = call["args"].get("text")
-                if isinstance(text, str):
-                    visible.append(text)
         return visible
 
     def _stream_response(self, state):

@@ -8,13 +8,13 @@ import re
 from pathlib import Path
 
 from backend.contracts.modules.materials import (
+    MaterialCandidate,
     MaterialLocator,
     MaterialManifest,
     MaterialReadInput,
     MaterialUnit,
     ParsedMaterial,
 )
-from backend.contracts.modules.perception import ContextItem
 from backend.contracts.schemas.core import Error, PortError
 from backend.adapters.parsing.adapters.common import unit_id
 from backend.adapters.parsing.read_view import read_view
@@ -229,7 +229,7 @@ class MaterialCatalog:
                 body["read_hint"] = self.settings.materials.navigation_hint
             body["body_in_tool_history"] = already_provided
             candidates.append(
-                ContextItem(
+                MaterialCandidate(
                     id=f"material:{key}",
                     type="resource",
                     source="user"

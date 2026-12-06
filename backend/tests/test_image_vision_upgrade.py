@@ -13,9 +13,8 @@ from pydantic import SecretStr
 
 from backend.config.settings import load_settings
 from backend.contracts.model_context import ModelCapabilities
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput
 from backend.contracts.modules.materials import MaterialInput, MaterialReadInput
-from backend.contracts.modules.perception import ContextAssembly, ContextItem, ContextLink
 from backend.contracts.schemas.core import ModuleRequest
 from backend.core.db import Database
 from backend.adapters.llm.inference import infer_model_defaults
@@ -61,53 +60,28 @@ class ImageVisionUpgradeTests(unittest.TestCase):
         )
         model = OpenAIResponsesModel(settings, SecretStr("test-key"), MemoryEventSink())
         items = [
-            ContextItem(
-                id="current-user",
-                type="message",
-                source="user",
-                role="user",
-                body={"text": "这张图是什么？"},
-            ),
-            ContextItem(
-                id="tool-1",
-                type="tool_call",
-                source="reasoning",
+            LedgerMessage(role="user", origin_run_id="r1", content="这张图是什么？"),
+            LedgerMessage(
                 role="assistant",
                 origin_run_id="r1",
-                body={
-                    "calls": [
-                        {
-                            "action_id": "call_img_1",
-                            "tool_name": "read_material",
-                            "arguments": {"material_id": "m1", "include_image": True},
-                        }
-                    ]
-                },
+                tool_calls=[{"id": "call_img_1", "type": "function", "function": {"name": "read_material", "arguments": '{"material_id":"m1","include_image":true}'}}],
             ),
-            ContextItem(
-                id="res-1",
-                type="tool_result",
-                source="action",
+            LedgerMessage(
                 role="tool",
+                tool_call_id="call_img_1",
+                tool_name="read_material",
                 origin_run_id="r1",
-                links=[ContextLink(relation="responds_to", target_id="tool-1")],
-                body={
-                    "action_id": "call_img_1",
-                    "tool_name": "read_material",
-                    "outcome": "ok",
-                    "result": {
-                        "material_id": "m1",
-                        "name": "schematic.png",
-                        "image_data_url": "data:image/png;base64,iVBORw0KGgo=",
-                    },
-                },
+                content='{"material_id":"m1","name":"schematic.png"}',
+                meta={"image_data_url": "data:image/png;base64,iVBORw0KGgo=", "image_name": "schematic.png"},
             ),
         ]
         req = ModuleRequest(
             run_id="r1",
             call_id="c1",
             input=ReasoningInput(
-                perceived=PerceivedContext(run_id="r1", items=items, assembly=ContextAssembly()),
+                run_id="r1",
+                system_prompt="测试助手。",
+                messages=items,
                 tools=[],
             ),
         )

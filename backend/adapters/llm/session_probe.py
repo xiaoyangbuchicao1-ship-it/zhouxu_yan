@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass
 from uuid import uuid4
 
 from backend.config.settings import Settings
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, ToolSpec
-from backend.contracts.modules.perception import ContextAssembly, ContextItem, ContextLink
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput, ToolSpec
 from backend.contracts.schemas.core import ModuleRequest, PortError
 
 PROBE_TOOL = ToolSpec(
@@ -32,21 +32,20 @@ class SessionProbeResult:
     upstream_message: str | None = None
 
 
-def _round_state(round_no: int) -> ContextItem:
-    # Real Runs re-assemble per-round state ahead of earlier turns; the probe does the
-    # same so a protocol that binds reasoning to the prefix is exercised, not bypassed.
-    return ContextItem(id="task-state:probe", type="message", source="memory", kind="task.state", role="user",
-                       body={"round": round_no, "observations": round_no - 1})
-
-
-def probe_request(settings: Settings, items: list[ContextItem], *, run_id: str = "probe-run", round_no: int | None = None) -> ModuleRequest[ReasoningInput]:
-    user = ContextItem(id="current-user", type="message", source="user", role="user", body={"goal": PROBE_GOAL})
-    state = [_round_state(round_no)] if round_no is not None else []
-    items = [*state, user, *items]
-    return ModuleRequest(run_id=run_id, call_id=f"probe-{uuid4().hex[:8]}", input=ReasoningInput(
-        perceived=PerceivedContext(run_id=run_id, assembly=ContextAssembly(), items=items),
-        tools=[PROBE_TOOL],
-    ))
+def probe_request(settings: Settings, extra_messages: list[LedgerMessage], *, run_id: str = "probe-run") -> ModuleRequest[ReasoningInput]:
+    messages = [LedgerMessage(role="user", name="current_user_request", origin_run_id=run_id, content=PROBE_GOAL), *extra_messages]
+    return ModuleRequest(
+        run_id=run_id,
+        call_id=f"probe-{uuid4().hex[:8]}",
+        context={"mode": "chat"},
+        input=ReasoningInput(
+            run_id=run_id,
+            system_prompt="你是连通性自检助手。严格按用户指令先调用工具再回答。",
+            messages=messages,
+            tools=[PROBE_TOOL],
+            mode="chat",
+        ),
+    )
 
 
 async def _ignore(_text: str) -> None:
@@ -54,9 +53,7 @@ async def _ignore(_text: str) -> None:
 
 
 async def probe_model_session(model, settings: Settings, *, timeout_seconds: float = PROBE_TIMEOUT_SECONDS) -> SessionProbeResult:
-    """Two streamed rounds through the same adapter, headers and thinking params as a Run.
-
-    The whole probe is bounded; a hung upstream is reported as ``probe_timeout``."""
+    """Two streamed rounds through the same adapter, headers and thinking params as a Run."""
     run_id, started = f"probe-{uuid4().hex}", time.monotonic()
     deadline = started + timeout_seconds
 
@@ -73,7 +70,7 @@ async def probe_model_session(model, settings: Settings, *, timeout_seconds: flo
 
     try:
         try:
-            first = await bounded(probe_request(settings, [], run_id=run_id, round_no=1))
+            first = await bounded(probe_request(settings, [], run_id=run_id))
         except asyncio.TimeoutError:
             return failed("stream", "probe_timeout")
         except PortError as exc:
@@ -83,15 +80,32 @@ async def probe_model_session(model, settings: Settings, *, timeout_seconds: flo
         calls = [a for a in first.action_requests if a.tool_name == PROBE_TOOL.name]
         if first.kind != "action" or not calls:
             return failed("tool_call", "probe_tool_not_called")
-        dumped = [a.model_dump() for a in calls]
-        items = [ContextItem(id="probe-calls", type="tool_call", source="reasoning", role="assistant", origin_run_id=run_id, body={"calls": dumped})]
-        items += [
-            ContextItem(id=f"probe-result-{i}", type="tool_result", source="action", role="tool", origin_run_id=run_id,
-                        body={**call, "result": PROBE_RESULT}, links=[ContextLink(relation="responds_to", target_id="probe-calls")])
-            for i, call in enumerate(dumped)
+        extra = [
+            LedgerMessage(
+                role="assistant",
+                origin_run_id=run_id,
+                tool_calls=[
+                    {
+                        "id": a.action_id,
+                        "type": "function",
+                        "function": {"name": a.tool_name, "arguments": json.dumps(a.arguments, ensure_ascii=False)},
+                    }
+                    for a in calls
+                ],
+            ),
+            *[
+                LedgerMessage(
+                    role="tool",
+                    origin_run_id=run_id,
+                    tool_call_id=a.action_id,
+                    tool_name=a.tool_name,
+                    content=json.dumps(PROBE_RESULT, ensure_ascii=False),
+                )
+                for a in calls
+            ],
         ]
         try:
-            second = await bounded(probe_request(settings, items, run_id=run_id, round_no=2))
+            second = await bounded(probe_request(settings, extra, run_id=run_id))
         except asyncio.TimeoutError:
             return failed("tool_result", "probe_timeout")
         except PortError as exc:

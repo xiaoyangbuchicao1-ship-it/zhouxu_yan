@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, Database, History, LayoutDashboard, LogOut, Menu, ShieldCheck, Sparkles, Users, Wrench } from "lucide-react";
+import { Activity, ArrowLeft, Bot, Database, History, LayoutDashboard, LogOut, Menu, ShieldCheck, Sparkles, Users, Wrench } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/shared/ui/sheet";
@@ -9,6 +9,7 @@ import "./styles/admin-shell.css";
 import "./styles/admin-views.css";
 import "./styles/admin-models.css";
 import "./styles/admin-tool-usage.css";
+import "./styles/admin-observability.css";
 
 interface AdminOutletValue {
   token: string;
@@ -25,6 +26,7 @@ export function useAdminOutlet(): AdminOutletValue {
 
 const icons: Record<string, ReactNode> = {
   "/admin/overview": <LayoutDashboard size={17} />,
+  "/admin/observability": <Activity size={17} />,
   "/admin/accounts": <Users size={17} />,
   "/admin/models": <Bot size={17} />,
   "/admin/skills": <Sparkles size={17} />,

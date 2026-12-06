@@ -1,4 +1,4 @@
-"""Adapter from the RunCoordinator/scheduler to the single-Run Agent Kernel (Harness)."""
+"""Adapter from RunCoordinator/scheduler to the v2 single-Run Agent Kernel (Harness)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from typing import Any
 from backend.contracts.events.streaming import visible_text
 from backend.contracts.harness.lifecycle import RunEnvelope
 from backend.contracts.modules.loop import RunInput, RunResult
-from backend.contracts.modules.memory import MemoryRecord
 from backend.core.errors import AppError
 from backend.domains.agent.control import RunControl
 from backend.domains.agent.kernel import Harness
@@ -42,8 +41,6 @@ class HarnessRunExecutor:
         if self._harnesses and mode not in self._harnesses:
             raise ValueError("unsupported_thinking_mode")
         recovery = dict(run.execution_state)
-        if recovery and recovery.get("schema_version") != 2:
-            raise RuntimeError("execution_checkpoint_migration_required")
         baseline = recovery.get("workspace_baseline")
         if baseline is None and self._execution_tools is not None and hasattr(self._execution_tools, "snapshot_baseline"):
             baseline = await asyncio.to_thread(
@@ -53,23 +50,6 @@ class HarnessRunExecutor:
                 conversation_id=run.conversation_id or run.session_id,
             )
             recovery["workspace_baseline"] = baseline
-        if run.continuation_guidance:
-            recovery["continuation_guidance"] = list(run.continuation_guidance)
-        visible = recovery.pop("resume_visible_output", None)
-        if visible:
-            # Keep prior visible output only as anti-duplication context; never glue
-            # stopped/failed meta-replies onto the front of subsequent attempts.
-            records = list(recovery.get("records", []))
-            records.append(
-                MemoryRecord(
-                    session_id=run.session_id, run_id=run.run_id,
-                    task_id=run.task_id or run.run_id, source="reflection",
-                    kind="progress_update", retention="run",
-                    summary=self._harness.settings.prompts["continue_visible"],
-                    body={"already_visible_output": visible, "notice": "上一轮中断前已展示给用户的文本，仅供避免重复；严禁原样复述或作为本次回答开头，请直接继续推进并交付最终成果。"},
-                ).model_dump(mode="json")
-            )
-            recovery["records"] = records
 
         history = []
         if self._history_service and run.account_id and run.conversation_id:
@@ -98,11 +78,11 @@ class HarnessRunExecutor:
                         raise
                     missing_materials.append(material_id)
             if missing_materials:
-                guidance = list(recovery.get("continuation_guidance", []))
+                constraints = list(value.constraints)
                 notice = "历史任务引用的附件已删除或解绑，已跳过不可用附件；如需继续，请重新上传并绑定。"
-                if notice not in guidance:
-                    guidance.append(notice)
-                recovery["continuation_guidance"] = guidance[-8:]
+                if notice not in constraints:
+                    constraints.append(notice)
+                value = value.model_copy(update={"constraints": constraints})
             value = value.model_copy(update={"materials": resolved_materials, "material_ids": []})
         if run.answers:
             facts = dict(value.facts)

@@ -80,7 +80,7 @@ export function healthLabel(value: string | null | undefined): string {
 
 export function statusLabel(value: string | null | undefined): string {
   const labels: Record<string, string> = {
-    queued: "等待中", running: "处理中", pausing: "暂停中", paused: "已暂停",
+    queued: "等待中", running: "处理中",
     waiting_user: "等你确认", succeeded: "已完成", failed: "未完成", cancelled: "已取消",
   };
   return value ? labels[value] ?? value : "暂无任务";

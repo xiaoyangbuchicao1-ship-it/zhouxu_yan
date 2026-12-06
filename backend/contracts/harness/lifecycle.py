@@ -15,13 +15,8 @@ from backend.contracts.schemas.core import Contract, Error
 SessionStatus = Literal["open", "closed"]
 RunStatus = Literal[
     "queued",
-    "preparing",
     "running",
     "waiting_user",
-    "pausing",
-    "paused",
-    "resuming",
-    "retrying",
     "succeeded",
     "failed",
     "cancelled",
@@ -128,13 +123,7 @@ class RunEnvelope(Contract):
     completed_units: int | None = None
     total_units: int | None = None
     current_unit: str | None = None
-    paused_at: datetime | None = None
-    # Start of the execution segment currently running; cleared when it settles.
     segment_started_at: datetime | None = None
-    # User guidance submitted while continuing a paused/failed Run. Keeping
-    # it separate from the original payload preserves the task identity while
-    # allowing the runtime to apply an explicit follow-up instruction.
-    continuation_guidance: list[str] = Field(default_factory=list)
     active_elapsed_ms: int = Field(default=0, ge=0)
     wall_elapsed_ms: int = Field(default=0, ge=0)
     # User-visible explanation that older turns were condensed in this Run.

@@ -90,8 +90,8 @@ test("模型测活放宽等待且失败后也刷新目录；模型页提供全�
 
 test("交付文件只在任务结束后显示，进行中和等待确认时不显示", async () => {
   const { shouldShowDeliveryFiles } = await import("../src/features/workspace/lib/delivery-visibility.ts");
-  for (const status of ["succeeded", "paused", "failed", undefined]) assert.equal(shouldShowDeliveryFiles(status), true, String(status));
-  for (const status of ["queued", "running", "pausing", "waiting_user", "resuming", "retrying"]) assert.equal(shouldShowDeliveryFiles(status), false, status);
+  for (const status of ["succeeded", "cancelled", "failed", undefined]) assert.equal(shouldShowDeliveryFiles(status), true, String(status));
+  for (const status of ["queued", "running", "waiting_user"]) assert.equal(shouldShowDeliveryFiles(status), false, status);
 });
 
 test("没有有效地址的链接渲染为纯文本，不能成为新标签页打开当前页的空链接", async () => {

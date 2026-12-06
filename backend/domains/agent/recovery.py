@@ -124,19 +124,8 @@ def recovery_for_state(
 ) -> RunRecovery:
     """Project either a live Run or a persisted workspace row."""
 
-    if status in {
-        "queued", "preparing", "running", "waiting_user", "resuming",
-        "retrying", "succeeded",
-    }:
+    if status in {"queued", "running", "waiting_user", "succeeded"}:
         return RunRecovery()
-
-    if status == "paused":
-        return RunRecovery(
-            mode="checkpoint",
-            can_continue=True,
-            can_retry=True,
-            message="已暂停，当前进度已保存，可以继续处理。",
-        )
 
     if status == "cancelled":
         return RunRecovery(
@@ -149,11 +138,9 @@ def recovery_for_state(
     code = error_code
     checkpoint = bool(
         partial_output
-        or (execution_state or {}).get("has_checkpoint")
+        or (execution_state or {}).get("messages")
         or (execution_state or {}).get("records")
         or (execution_state or {}).get("tool_results")
-        or (execution_state or {}).get("delivered_stages")
-        or (execution_state or {}).get("task_state")
     )
     if code == "model_quota_exhausted":
         return RunRecovery(
@@ -196,39 +183,11 @@ def recovery_for_run(run: RunEnvelope) -> RunRecovery:
     )
 
 
-def prepare_checkpoint_for_continue(
-    state: dict[str, Any] | None, *, error_code: str | None
-) -> dict[str, Any]:
-    """Prepare a saved checkpoint for one explicit user continuation.
-
-    Provider continuation frames are protocol state, not task data.  A failed
-    provider exchange must not be replayed as if it were valid.  Context
-    failures request another bounded compaction pass; the Harness still owns
-    the actual selection and validation.
-    """
-
-    prepared = deepcopy(state) if isinstance(state, dict) else {}
-    attempts = prepared.get("recovery_attempts", 0)
-    prepared["recovery_attempts"] = attempts + 1 if isinstance(attempts, int) else 1
-    prepared["recovery_mode"] = (
-        "context" if error_code in CONTEXT_RECOVERY_CODES else "checkpoint"
-    )
-    if error_code in PROTOCOL_RESET_CODES:
-        prepared["model_continuation"] = {}
-    if error_code in CONTEXT_RECOVERY_CODES:
-        prepared["compaction_requested"] = True
-    # This is private diagnostic state and is never included in the public
-    # Workbench recovery contract.
-    prepared["last_failure_code"] = error_code
-    return prepared
-
-
 __all__ = [
     "CONTEXT_RECOVERY_CODES",
     "CHECKPOINT_CODES",
     "NON_RECOVERABLE_CODES",
     "RETRYABLE_CODES",
-    "prepare_checkpoint_for_continue",
     "recovery_for_state",
     "recovery_for_run",
 ]

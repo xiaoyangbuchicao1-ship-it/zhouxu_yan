@@ -19,3 +19,13 @@ def configure(store: "SQLiteRunStore | None") -> "SQLiteRunStore | None":
 def record_tool(**kwargs) -> None:
     if _ACTIVE_STORE is not None:
         _ACTIVE_STORE.record_tool(**kwargs)
+
+
+def record_model_call(**kwargs) -> None:
+    if _ACTIVE_STORE is not None:
+        _ACTIVE_STORE.record_model_call(**kwargs)
+
+
+def record_run_summary(**kwargs) -> None:
+    if _ACTIVE_STORE is not None:
+        _ACTIVE_STORE.record_run_summary(**kwargs)

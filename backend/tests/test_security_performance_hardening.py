@@ -182,7 +182,7 @@ class CorpusAndMaterialBoundaryTests(unittest.TestCase):
     def test_missing_material_is_a_recoverable_continuation_notice(self):
         source = Path("backend/domains/agent/executor.py").read_text(encoding="utf-8")
         self.assertIn("material_unavailable", source)
-        self.assertIn("continuation_guidance", source)
+        self.assertIn("constraints", source)
 
 
 class CaptchaAndToolErrorTests(unittest.TestCase):

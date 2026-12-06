@@ -34,7 +34,7 @@ class _Adapter:
             low=24000, counting_method="utf8_upper_bound_estimate",
         )
 
-    def estimate_context(self, items, tools, *, run_id):
+    def estimate_context(self, system_prompt, messages, tools, **kwargs):
         return RequestEstimate(tokens=1200, method="utf8_upper_bound_estimate")
 
     def supports_images(self):

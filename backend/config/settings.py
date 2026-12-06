@@ -67,9 +67,6 @@ class ModelSettings(BaseModel):
     credential_names: list[str]
     clarification_tool: str
     clarification_description: str
-    decision_protocol: Literal["text", "explicit"] = "text"
-    delivery_tool: str = "deliver_response"
-    delivery_description: str = ""
     # Deployment capability evidence, separate from upstream family names.
     relay_effort_supported: bool = False
     relay_thinking_style: str = "adaptive"
@@ -131,7 +128,6 @@ class MaterialSettings(BaseModel):
 class ModelProfile(BaseModel):
     main_provider: str = Field(min_length=1)
     review_provider: str = Field(min_length=1)
-    decision_protocol: Literal["text", "explicit"] = "text"
     main_effort: Literal["low", "medium", "high"] | None = None
     review_effort: Literal["low", "medium", "high"] | None = None
 

@@ -12,36 +12,13 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend.adapters.storage.telemetry_store import TelemetryStore, source_of
 from backend.core.errors import AppError
+from backend.core.migrations import run_hot_migrations
 from backend.contracts.events.streaming import StreamEvent
 from backend.contracts.harness.lifecycle import InputRequest, PersistedSession, RunEnvelope, SessionSnapshot
 
 logger = logging.getLogger(__name__)
-
-_SOURCE_BY_TOOL = {
-    "dynamic_rag_search": "laws",
-    "search_laws": "laws",
-    "search_cases": "cases",
-    "read_case": "cases",
-    "information_card_search": "papers",
-    "information_card_read": "papers",
-    "capability_card_select": "papers",
-    "capability_card_read": "papers",
-    "web_search": "web",
-    "web_read": "web",
-    "read_material": "materials",
-    "search_material": "materials",
-    "read_skill": "skills",
-    "read": "sandbox",
-    "write": "sandbox",
-    "edit": "sandbox",
-    "bash": "sandbox",
-    "paper_compile": "sandbox",
-}
-
-
-def source_of(tool: str) -> str:
-    return _SOURCE_BY_TOOL.get(tool, "other")
 
 
 @contextmanager
@@ -76,51 +53,8 @@ class SQLiteRunStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._event_db: sqlite3.Connection | None = None
-        with self._connection() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("PRAGMA synchronous=NORMAL")
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS run_checkpoints ("
-                "run_id TEXT PRIMARY KEY, "
-                "conversation_id TEXT NOT NULL, "
-                "status TEXT NOT NULL, "
-                "body TEXT NOT NULL, "
-                "input_requests_json TEXT NOT NULL DEFAULT '[]', "
-                "updated_at TEXT NOT NULL)"
-            )
-            db.execute(
-                "CREATE INDEX IF NOT EXISTS ix_run_checkpoints_conv "
-                "ON run_checkpoints(conversation_id)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS run_events ("
-                "run_id TEXT NOT NULL, "
-                "sequence INTEGER NOT NULL, "
-                "body TEXT NOT NULL, "
-                "PRIMARY KEY(run_id, sequence))"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS run_visible ("
-                "run_id TEXT PRIMARY KEY, "
-                "text TEXT NOT NULL, "
-                "sequence INTEGER NOT NULL)"
-            )
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS tool_calls ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                "ts REAL NOT NULL, "
-                "tool TEXT NOT NULL, "
-                "source TEXT NOT NULL, "
-                "outcome TEXT NOT NULL, "
-                "duration_ms INTEGER NOT NULL, "
-                "mode TEXT, "
-                "account_id TEXT, "
-                "conversation_id TEXT, "
-                "run_id TEXT, "
-                "error_code TEXT)"
-            )
-            db.execute("CREATE INDEX IF NOT EXISTS ix_tool_calls_ts ON tool_calls(ts)")
-            db.execute("CREATE INDEX IF NOT EXISTS ix_tool_calls_tool ON tool_calls(tool, ts)")
+        run_hot_migrations(self.path)
+        self.telemetry = TelemetryStore(self.path, self._lock)
 
     @contextmanager
     def _connection(self):
@@ -308,39 +242,14 @@ class SQLiteRunStore:
 
     # ---- 工具调用统计（合入热账，不再单建 telemetry.sqlite3） ----
 
-    def record_tool(
-        self,
-        *,
-        tool: str,
-        outcome: str,
-        duration_ms: int,
-        source: str | None = None,
-        mode: str | None = None,
-        account_id: str | None = None,
-        conversation_id: str | None = None,
-        run_id: str | None = None,
-        error_code: str | None = None,
-    ) -> None:
-        try:
-            with self._lock, self._connection() as db:
-                db.execute(
-                    "INSERT INTO tool_calls(ts, tool, source, outcome, duration_ms, mode, account_id, conversation_id, run_id, error_code) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        time.time(),
-                        tool,
-                        source or source_of(tool),
-                        outcome,
-                        max(0, int(duration_ms)),
-                        mode,
-                        account_id,
-                        conversation_id,
-                        run_id,
-                        error_code,
-                    ),
-                )
-        except sqlite3.Error as exc:
-            logger.warning("Failed to record tool metric tool=%s: %s", tool, exc)
+    def record_tool(self, **kwargs) -> None:
+        self.telemetry.record_tool(**kwargs)
+
+    def record_model_call(self, **kwargs) -> None:
+        self.telemetry.record_model_call(**kwargs)
+
+    def record_run_summary(self, **kwargs) -> None:
+        self.telemetry.record_run_summary(**kwargs)
 
     def tool_summary(self, *, days: int = 7) -> dict[str, dict]:
         since = time.time() - days * 86400

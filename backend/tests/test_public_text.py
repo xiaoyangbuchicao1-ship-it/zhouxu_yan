@@ -1,9 +1,10 @@
 """Public citations keep their destination while visible identities stay hidden."""
 
+import json
 import unittest
 
-from backend.contracts.modules.perception import ContextItem
 from backend.adapters.llm.public_text import PublicText
+from backend.contracts.modules.loop import LedgerMessage
 
 RESOURCE = "pdf-22a620c47cf498c7988a"
 CARD = f"info-{RESOURCE}-252f663ef8b6"
@@ -11,22 +12,20 @@ URL = f"/workspace/sources/paper-{CARD}"
 LABEL = "FCR 单证交易中货运代理人的交单义务研究"
 
 
-def receipt(tool="information_card_read"):
-    card = {"card_id": CARD, "resource_id": RESOURCE, "citation_url": URL}
-    return ContextItem(
-        type="tool_result",
-        source="action",
-        role="tool",
-        body={
-            "tool_name": tool,
-            "outcome": "ok",
-            "result": {
-                "status": "ok",
-                "source_type": "validated_information_card",
-                **({"items": [card]} if tool.endswith("search") else {"card": card}),
-            },
-        },
-        identity_labels={RESOURCE: LABEL},
+def receipt(tool="information_card_read", *, role="tool", outcome="ok", card_id=CARD):
+    card = {"card_id": card_id, "resource_id": RESOURCE, "citation_url": URL}
+    result = {
+        "status": "ok" if outcome == "ok" else "failed",
+        "source_type": "validated_information_card",
+        **({"items": [card]} if tool.endswith("search") else {"card": card}),
+    }
+    payload = result if outcome == "ok" else {"outcome": outcome, "data": result}
+    return LedgerMessage(
+        role=role,
+        tool_name=tool if role == "tool" else None,
+        tool_call_id="c1" if role == "tool" else None,
+        content=json.dumps(payload, ensure_ascii=False),
+        meta={"identity_labels": {RESOURCE: LABEL}},
     )
 
 
@@ -47,10 +46,14 @@ class PublicCitationTests(unittest.TestCase):
     def test_verified_search_and_read_links_survive_render_and_every_stream_split(self):
         for tool in ("information_card_search", "information_card_read"):
             action = receipt(tool)
-            candidate = action.model_copy(update={"type": "resource", "role": "user"})
+            candidate = LedgerMessage(
+                role="user",
+                content="candidate material",
+                meta={"validated_cards": [{"card_id": CARD, "resource_id": RESOURCE, "citation_url": URL}], "identity_labels": {RESOURCE: LABEL}},
+            )
             for destination in (URL, f"<{URL}>"):
                 for item in (action, candidate):
-                    with self.subTest(tool=tool, destination=destination, type=item.type):
+                    with self.subTest(tool=tool, destination=destination, role=item.role):
                         text = f"可查阅[论文原文]({destination})。"
                         items = [item]
                         self.assertEqual(PublicText(items).render(text), text)
@@ -64,13 +67,10 @@ class PublicCitationTests(unittest.TestCase):
         self.assert_all_splits([receipt()], text, expected)
 
     def test_unverified_or_mismatched_targets_do_not_bypass_projection(self):
-        user = receipt().model_copy(update={"type": "message", "source": "user"})
-        other_tool = receipt()
-        other_tool.body["tool_name"] = "read_material"
-        failed = receipt()
-        failed.body["outcome"] = "error"
-        mismatch = receipt()
-        mismatch.body["result"]["card"]["card_id"] = "another-card"
+        user = receipt(role="user")
+        other_tool = receipt("read_material")
+        failed = receipt(outcome="error")
+        mismatch = receipt(card_id="another-card")
         for item in (user, other_tool, failed, mismatch):
             with self.subTest(item=item):
                 text = f"[论文原文]({URL})"
@@ -83,7 +83,7 @@ class PublicCitationTests(unittest.TestCase):
 
     def test_stream_and_render_share_longest_match_without_changing_pending_state(self):
         item = receipt()
-        item.identity_labels[RESOURCE + "-long"] = "完整材料"
+        item.meta["identity_labels"][RESOURCE + "-long"] = "完整材料"
         text = RESOURCE + "-long"
         public = PublicText([item])
         self.assertEqual(public.push(RESOURCE), "")

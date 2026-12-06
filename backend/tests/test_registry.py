@@ -6,8 +6,7 @@ import httpx
 from pydantic import SecretStr
 
 from backend.config.settings import load_settings
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, ToolSpec
-from backend.contracts.modules.perception import ContextAssembly
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput, ToolSpec
 from backend.adapters.llm.budget import ModelBudget
 from backend.adapters.llm.protocols import adapter_for
 from backend.adapters.llm.registry import ModelRegistry, model_family
@@ -136,14 +135,14 @@ class ModelCatalogApiTests(unittest.IsolatedAsyncioTestCase):
                 registry.settings.model.thinking_mode = profile.default_thinking_mode
                 with patch.object(registry, "get", return_value=profile):
                     selected = registry.runtime_settings(profile.profile_id)
-                self.assertEqual(selected.model.decision_protocol, "explicit")
                 value = ReasoningInput(
-                    perceived=PerceivedContext(run_id="test", items=[], assembly=ContextAssembly()),
+                    run_id="test",
+                    system_prompt="你是测试助手。",
+                    messages=[LedgerMessage(role="user", content="你好")],
                     tools=[ToolSpec(name="read", description="读取文件", parameters={"type": "object"}, read_only=True)],
                 )
                 async with adapter_for(selected, SecretStr("test"), MemoryEventSink()) as model:
                     self.assertIn("read", [item["function"]["name"] for item in model._tools(value)])
-                    self.assertTrue(model._explicit(value.purpose))
                 self.assertEqual(profile.capabilities.tools, "unconfirmed")
 
     async def test_catalog_requires_authentication(self):

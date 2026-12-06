@@ -6,33 +6,29 @@ import json
 import unittest
 from types import SimpleNamespace
 
-import httpx
 from pydantic import SecretStr
 
 from backend.adapters.llm.anthropic import AnthropicMessagesModel
+from backend.adapters.llm.budget import ModelBudget
+from backend.adapters.llm.codec_openai_chat import build_chat_messages
 from backend.adapters.llm.deepseek import DeepSeekModel, extract_usage_metrics
-from backend.adapters.llm.deepseek_codec import build_messages
 from backend.adapters.llm.protocols import OpenAIResponsesModel
 from backend.adapters.storage.memory_events import MemoryEventSink
-from backend.contracts.model_context import ModelCapabilities
 from backend.config.settings import load_settings
-from backend.adapters.llm.budget import ModelBudget
+from backend.contracts.model_context import ModelCapabilities
 from backend.contracts.modules.loop import (
     ActionRequest,
     ActionResult,
     DecisionProposal,
-    PerceivedContext,
+    LedgerMessage,
     ReasoningInput,
     RunInput,
     ToolSpec,
 )
-from backend.contracts.modules.perception import ContextAssembly, ContextItem
-from backend.contracts.schemas.core import ModuleRequest, ModuleResponse
+from backend.contracts.schemas.core import ModuleRequest
 from backend.domains.agent.action import RegisteredAction
 from backend.domains.agent.kernel import Harness
-from backend.domains.agent.memory.service import InMemoryMemory
-from backend.domains.agent.perception.service import TextPerception
-from backend.domains.agent.reflection import RuleReflection
+from backend.domains.agent.ledger import MessageLedger, encode_tool_result_for_ledger
 
 
 def _settings_for(protocol: str):
@@ -75,56 +71,23 @@ def _sample_tools():
     ]
 
 
-def _sample_items(include_tail=True):
-    items = [
-        ContextItem(id="current-user", type="message", source="user", role="user", kind="user.request", body={"goal": "海商法第22条"}),
-        ContextItem(
-            id="r1",
-            type="tool_call",
-            source="reasoning",
+def _sample_messages(include_second_round: bool = True) -> list[LedgerMessage]:
+    msgs = [
+        LedgerMessage(role="user", name="current_user_request", content="海商法第22条"),
+        LedgerMessage(
             role="assistant",
-            kind="reasoning.proposal",
-            body={"text": "", "calls": [{"action_id": "a1", "tool_name": "dynamic_rag_search", "arguments": {"query": "海商法第22条"}}]},
+            tool_calls=[{"id": "a1", "type": "function", "function": {"name": "dynamic_rag_search", "arguments": '{"query":"海商法第22条"}'}}],
         ),
-        ContextItem(
-            id="r2",
-            type="tool_result",
-            source="action",
+        LedgerMessage(
             role="tool",
-            kind="action.result",
-            body={"action_id": "a1", "tool_name": "dynamic_rag_search", "outcome": "ok", "result": {"items": [{"article_no": "第二十二条"}]}},
+            tool_call_id="a1",
+            tool_name="dynamic_rag_search",
+            content='{"items":[{"article_no":"第二十二条"}]}',
         ),
     ]
-    if include_tail:
-        items.extend(
-            [
-                ContextItem(
-                    id="task-state:t1",
-                    type="message",
-                    source="memory",
-                    role="user",
-                    kind="task.state",
-                    body={"task_id": "t1", "steps": [{"step_id": "a1", "status": "completed"}]},
-                ),
-                ContextItem(
-                    id="context-inventory",
-                    type="message",
-                    source="harness",
-                    role="user",
-                    kind="context.inventory",
-                    body={"observations_count": 1},
-                ),
-                ContextItem(
-                    id="active-skill-state",
-                    type="message",
-                    source="harness",
-                    role="user",
-                    kind="skill.activation",
-                    body={"skills": [{"skill_id": "maritime-legal-research", "version": "1"}]},
-                ),
-            ]
-        )
-    return items
+    if include_second_round:
+        msgs.append(LedgerMessage(role="user", name="latest_user_response", content="请给出完整条文与解释。"))
+    return msgs
 
 
 class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
@@ -134,13 +97,13 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             req1 = ModuleRequest(
                 run_id="run-1",
                 call_id="c1",
-                input=ReasoningInput(perceived=PerceivedContext(run_id="run-1", items=_sample_items(), assembly=ContextAssembly()), tools=_sample_tools()),
+                input=ReasoningInput(run_id="run-1", system_prompt="SYS", messages=_sample_messages(), tools=_sample_tools()),
                 context={"mode": "chat", "conversation_id": "conv-abc-123"},
             )
             req2 = ModuleRequest(
                 run_id="run-2",
                 call_id="c2",
-                input=ReasoningInput(perceived=PerceivedContext(run_id="run-2", items=_sample_items(), assembly=ContextAssembly()), tools=_sample_tools()),
+                input=ReasoningInput(run_id="run-2", system_prompt="SYS", messages=_sample_messages(), tools=_sample_tools()),
                 context={"mode": "chat", "conversation_id": "conv-abc-123"},
             )
             p1 = model._payload(req1)
@@ -154,43 +117,41 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(err.error.code, "model_unavailable")
             self.assertTrue(err.error.retryable)
 
-    async def test_anthropic_places_explicit_cache_control_before_dynamic_tail(self):
+    async def test_anthropic_places_explicit_cache_control_on_tools_system_and_prefix_tail(self):
         settings = _settings_for("anthropic_messages")
         async with AnthropicMessagesModel(settings, SecretStr("k"), MemoryEventSink()) as model:
             req = ModuleRequest(
                 run_id="run-1",
                 call_id="c1",
-                input=ReasoningInput(perceived=PerceivedContext(run_id="run-1", items=_sample_items(include_tail=True), assembly=ContextAssembly()), tools=_sample_tools()),
+                input=ReasoningInput(run_id="run-1", system_prompt="SYS", messages=_sample_messages(False), tools=_sample_tools()),
                 context={"mode": "chat"},
             )
             packet = model._payload(req)
             self.assertEqual(packet["tools"][-1].get("cache_control"), {"type": "ephemeral"})
             self.assertEqual(packet["system"][-1].get("cache_control"), {"type": "ephemeral"})
             last_msg = packet["messages"][-1]
-            # The last stable block is the tool_result block; dynamic tail text blocks come after it and must NOT carry cache_control.
             self.assertEqual(last_msg["role"], "user")
-            tool_res_blocks = [b for b in last_msg["content"] if b.get("type") == "tool_result"]
-            tail_text_blocks = [b for b in last_msg["content"] if b.get("type") == "text"]
-            self.assertTrue(tool_res_blocks)
-            self.assertTrue(tail_text_blocks)
-            self.assertEqual(tool_res_blocks[-1].get("cache_control"), {"type": "ephemeral"})
-            for block in tail_text_blocks:
-                self.assertNotIn("cache_control", block)
+            self.assertEqual(last_msg["content"][-1].get("cache_control"), {"type": "ephemeral"})
 
-    def test_deepseek_codec_places_task_state_strictly_in_dynamic_tail(self):
+    def test_deepseek_codec_keeps_append_only_prefix_stable(self):
         settings = _settings_for("deepseek_chat_completions")
         model = DeepSeekModel(settings, SecretStr("k"), MemoryEventSink())
-        items = _sample_items(include_tail=True)
-        # Put task-state BEFORE a tool_result with an image to verify task-state is still moved strictly to the dynamic tail.
-        req = ModuleRequest(
+        req1 = ModuleRequest(
             run_id="run-1",
             call_id="c1",
-            input=ReasoningInput(perceived=PerceivedContext(run_id="run-1", items=items, assembly=ContextAssembly()), tools=_sample_tools()),
+            input=ReasoningInput(run_id="run-1", system_prompt="SYS", messages=_sample_messages(False), tools=_sample_tools()),
             context={"mode": "chat"},
         )
-        msgs = build_messages(model, req)
-        tail_names = [m.get("name") for m in msgs[-3:]]
-        self.assertEqual(set(tail_names), {"task_state", "context_inventory", "active_skill_state"})
+        req2 = ModuleRequest(
+            run_id="run-1",
+            call_id="c2",
+            input=ReasoningInput(run_id="run-1", system_prompt="SYS", messages=_sample_messages(True), tools=_sample_tools()),
+            context={"mode": "chat"},
+        )
+        msgs1 = build_chat_messages(model, req1)
+        msgs2 = build_chat_messages(model, req2)
+        self.assertEqual(msgs1[0]["role"], "system")
+        self.assertEqual(msgs2[: len(msgs1)], msgs1)
 
     def test_extract_usage_metrics_normalizes_all_three_protocols(self):
         ds = extract_usage_metrics(
@@ -221,9 +182,10 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cl["uncached_input_tokens"], 1500)
         self.assertAlmostEqual(cl["cache_hit_ratio"], 0.85)
 
-    async def test_kernel_locks_tools_upfront_when_material_catalog_present(self):
+    async def test_kernel_locks_tools_and_system_prompt_upfront(self):
         settings = _settings_for("deepseek_chat_completions")
         seen_tool_lists: list[list[str]] = []
+        seen_systems: list[str] = []
 
         class _StubCatalog:
             def __init__(self):
@@ -234,12 +196,6 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
 
             def bind_result(self, result, *, run_id):
                 self.runs.setdefault(run_id, {})["res-1"] = SimpleNamespace(manifest=SimpleNamespace(status="available"))
-
-            def coverage_for(self, run_id):
-                return []
-
-            def context_resources_for(self, run_id):
-                return []
 
             def close_run(self, run_id):
                 self.runs.pop(run_id, None)
@@ -256,26 +212,13 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             async def execute(self, action):
                 return ActionResult(tool_name=self.spec.name, action_id=action.action_id, outcome="ok", result={"ok": True})
 
-        class _StubReasoning:
-            async def handle(self, request: ModuleRequest[ReasoningInput]):
-                seen_tool_lists.append([t.name for t in request.input.tools])
-                if len(seen_tool_lists) == 1:
-                    return ModuleResponse(
-                        status="ok",
-                        output=DecisionProposal(
-                            kind="action",
-                            action_requests=[ActionRequest(action_id="a1", tool_name="search_laws", arguments={})],
-                        ),
-                    )
-                return ModuleResponse(status="ok", output=DecisionProposal(kind="answer", answer="第22条正文"))
-
         real_budget = ModelBudget(settings)
 
-        class _StubBudget:
+        class _StubModel:
             def context_budget(self):
                 return real_budget.plan()
 
-            def estimate_context(self, items, tools, *, run_id=""):
+            def estimate_context(self, system_prompt, messages, tools, **_kwargs):
                 return SimpleNamespace(tokens=100)
 
             def allocate_tool_context(self, used, count, imgs=0):
@@ -284,29 +227,35 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             def supports_images(self):
                 return False
 
+            async def decide(self, request: ModuleRequest[ReasoningInput]):
+                seen_tool_lists.append([t.name for t in request.input.tools])
+                seen_systems.append(request.input.system_prompt)
+                if len(seen_tool_lists) == 1:
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[ActionRequest(action_id="a1", tool_name="search_laws", arguments={})],
+                    )
+                return DecisionProposal(kind="answer", answer="第22条正文", complete=True)
+
         search_tool = _StubTool("search_laws")
         mat_read = _StubTool("read_material")
         mat_search = _StubTool("search_material")
         catalog = _StubCatalog()
-        budget = _StubBudget()
         harness = Harness(
-            perception=TextPerception(settings, model_context=budget),
-            memory=InMemoryMemory(),
-            reasoning=_StubReasoning(),
+            model=_StubModel(),
             action=RegisteredAction({"search_laws": search_tool, "read_material": mat_read, "search_material": mat_search}, settings),
-            reflection=RuleReflection(settings),
             settings=settings,
             tools=[search_tool.spec],
             events=MemoryEventSink(),
             material_catalog=catalog,
             material_tool=mat_read,
             material_search_tool=mat_search,
-            model_context=budget,
         )
         result = await harness.run(RunInput(text="海商法第22条", mode="chat"))
         self.assertEqual(result.status, "succeeded")
         self.assertEqual(len(seen_tool_lists), 2)
         self.assertEqual(seen_tool_lists[0], seen_tool_lists[1])
+        self.assertEqual(seen_systems[0], seen_systems[1])
         self.assertIn("read_material", seen_tool_lists[0])
         self.assertIn("search_material", seen_tool_lists[0])
 
@@ -316,7 +265,7 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             req = ModuleRequest(
                 run_id="r-delta",
                 call_id="c1",
-                input=ReasoningInput(perceived=PerceivedContext(run_id="r-delta", items=_sample_items(include_tail=False), assembly=ContextAssembly()), tools=_sample_tools()),
+                input=ReasoningInput(run_id="r-delta", system_prompt="SYS", messages=_sample_messages(False), tools=_sample_tools()),
             )
             state = model._stream_state(req)
             model._consume_event(
@@ -332,31 +281,36 @@ class CacheHarnessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state["usage"]["output_tokens"], 5028)
 
     async def test_normal_rounds_are_strict_append_only_prefix_on_openai_responses(self):
-        from backend.contracts.modules.memory import MemoryRecord, TaskState, TaskStep
-        from backend.domains.agent.helpers import apply_memory_view, build_loop_candidates
-        from backend.domains.agent.perception.inventory import organize_context
-        from backend.domains.agent.perception.normalize import normalize_context
-
         settings = _settings_for("openai_responses")
+        ledger = MessageLedger()
+        ledger.append(LedgerMessage(role="user", content="海商法第22条"))
         async with OpenAIResponsesModel(settings, SecretStr("k"), MemoryEventSink()) as model:
-            cur = RunInput(text="海商法第22条", mode="chat")
-            work = TaskState(session_id="s1", task_id="t1", steps=[TaskStep(step_id="a1", title="search", status="completed")])
-            mem1 = SimpleNamespace(records=[], items=[], required_item_ids=[], task_state=None)
-            apply_memory_view(mem1, set(), work)
-            cands1, _ = build_loop_candidates([], [], [], [], [])
-            items1 = organize_context(normalize_context(cur, mem1.records, cands1, run_id="r1", task_state=mem1.task_state), settings.context_policy)
-            p1 = model._payload(ModuleRequest(run_id="r1", call_id="c1", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items1, assembly=ContextAssembly()), tools=_sample_tools()), context={"mode": "chat", "conversation_id": "conv-mono"}))
-
-            recs2 = [
-                MemoryRecord(record_id="m1", session_id="s1", run_id="r1", task_id="t1", source="reasoning", kind="decision", body={"proposal": {"kind": "action", "action_requests": [{"action_id": "a1", "tool_name": "dynamic_rag_search", "arguments": {"query": "22"}}]}}),
-                MemoryRecord(record_id="m2", session_id="s1", run_id="r1", task_id="t1", source="action", kind="tool_reference", body={"action": {"action_id": "a1", "tool_name": "dynamic_rag_search", "outcome": "ok", "result": {"ok": True}}}),
-            ]
-            mem2 = SimpleNamespace(records=recs2, items=recs2, required_item_ids=[], task_state=None)
-            apply_memory_view(mem2, set(), work)
-            cands2, _ = build_loop_candidates([], [], [], [], [{"skill_id": "maritime-legal-research", "version": "1"}])
-            items2 = organize_context(normalize_context(cur, mem2.records, cands2, run_id="r1", task_state=mem2.task_state), settings.context_policy)
-            p2 = model._payload(ModuleRequest(run_id="r1", call_id="c2", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items2, assembly=ContextAssembly()), tools=_sample_tools()), context={"mode": "chat", "conversation_id": "conv-mono"}))
-
+            p1 = model._payload(
+                ModuleRequest(
+                    run_id="r1",
+                    call_id="c1",
+                    input=ReasoningInput(run_id="r1", system_prompt="SYS", messages=list(ledger.messages), tools=_sample_tools()),
+                    context={"mode": "chat", "conversation_id": "conv-mono"},
+                )
+            )
+            ledger.append(
+                LedgerMessage(
+                    role="assistant",
+                    tool_calls=[{"id": "a1", "type": "function", "function": {"name": "dynamic_rag_search", "arguments": '{"query":"22"}'}}],
+                )
+            )
+            content, meta = encode_tool_result_for_ledger(
+                ActionResult(tool_name="dynamic_rag_search", action_id="a1", outcome="ok", result={"ok": True})
+            )
+            ledger.append(LedgerMessage(role="tool", tool_call_id="a1", tool_name="dynamic_rag_search", content=content, meta=meta))
+            p2 = model._payload(
+                ModuleRequest(
+                    run_id="r1",
+                    call_id="c2",
+                    input=ReasoningInput(run_id="r1", system_prompt="SYS", messages=list(ledger.messages), tools=_sample_tools()),
+                    context={"mode": "chat", "conversation_id": "conv-mono"},
+                )
+            )
             self.assertEqual(p1["instructions"], p2["instructions"])
             self.assertEqual(p1["tools"], p2["tools"])
             self.assertEqual(p2["input"][: len(p1["input"])], p1["input"])

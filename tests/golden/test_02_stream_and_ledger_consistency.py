@@ -80,16 +80,13 @@ class StreamAndLedgerConsistencyGoldenTest(unittest.TestCase):
     def test_02_http_submit_stream_and_dual_ledger_roundtrip(self) -> None:
         from fastapi.testclient import TestClient
 
-        from backend.config.settings import load_settings
         from backend.main import create_app
 
         answer_text = "根据《中华人民共和国海商法》第二条，海上运输合同适用本法。"
-        delivery_tool = load_settings().model.delivery_tool
-        args_json = json.dumps({"text": answer_text, "status": "completed"}, ensure_ascii=False)
-        mid = len(args_json) // 2
+        mid = len(answer_text) // 2
         sse_lines = [
-            f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'id': 'call_1', 'function': {'name': delivery_tool, 'arguments': args_json[:mid]}}]}}]}, ensure_ascii=False)}",
-            f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [{'index': 0, 'function': {'arguments': args_json[mid:]}}]}, 'finish_reason': 'tool_calls'}], 'usage': {'total_tokens': 42}}, ensure_ascii=False)}",
+            f"data: {json.dumps({'choices': [{'delta': {'content': answer_text[:mid]}}]}, ensure_ascii=False)}",
+            f"data: {json.dumps({'choices': [{'delta': {'content': answer_text[mid:]}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 30, 'completion_tokens': 12, 'total_tokens': 42, 'prompt_tokens_details': {'cached_tokens': 10}}}, ensure_ascii=False)}",
             "data: [DONE]",
         ]
 

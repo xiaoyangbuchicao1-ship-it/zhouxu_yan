@@ -10,7 +10,6 @@ from typing import Awaitable, Callable
 import httpx
 from pydantic import ValidationError
 
-from backend.adapters.llm.decision import DeliveryText
 from backend.adapters.llm.endpoint_policy import EndpointPolicyError
 from backend.adapters.llm.public_text import PublicText
 from backend.contracts.events.runtime import RunEvent
@@ -32,21 +31,18 @@ async def stream_decide(
     raw_usage = None
     first_frame_ms = None
     status = "failed"
+    http_status = None
     calls: dict[int, dict] = {}
-    readers: dict[int, DeliveryText] = {}
-    explicit = model._explicit(request.input.purpose)
     content: list[str] = []
     reasoning: list[str] = []
     finish_reason: str | None = None
     plain_response: dict | None = None
-    public = PublicText(request.input.perceived.items)
+    public = PublicText(request.input.messages)
 
     def partial_answer():
-        if explicit and readers:
-            return "".join(reader.emitted for reader in readers.values())
         return "".join(content)
     try:
-        from backend.adapters.llm.deepseek_codec import infer_run_mode
+        from backend.adapters.llm.codec_openai_chat import infer_run_mode
 
         payload = model._payload(request)
         payload["stream"] = True
@@ -60,6 +56,7 @@ async def stream_decide(
                 "x-zhouxu-mode": infer_run_mode(request) or "",
             },
         ) as response:
+            http_status = response.status_code
             if not response.is_success:
                 from backend.adapters.llm.deepseek import upstream_status_error
 
@@ -117,12 +114,6 @@ async def stream_decide(
                     current["function"]["arguments"] += (
                         function.get("arguments") or ""
                     )
-                    if explicit and current["function"]["name"] == model.settings.model.delivery_tool:
-                        arguments = current["function"]["arguments"]
-                        if arguments.strip():
-                            visible = public.push(readers.setdefault(index, DeliveryText()).push(arguments))
-                            if visible:
-                                await on_delta(visible)
         if plain_response is not None:
             data = plain_response
             usage = data.get("usage")
@@ -185,7 +176,14 @@ async def stream_decide(
         if usage_metrics and tokens is None:
             tokens = usage_metrics["total_tokens"]
         if hasattr(model, "note_usage"):
-            model.note_usage(request.run_id, usage_metrics)
+            model.note_usage(
+                request.run_id,
+                usage_metrics,
+                ttft_ms=first_frame_ms,
+                duration_ms=int(elapsed * 1000),
+                http_status=http_status,
+                finish_reason=finish_reason,
+            )
         log_model_usage(
             logger,
             run_id=request.run_id,

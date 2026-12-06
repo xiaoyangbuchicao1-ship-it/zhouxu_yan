@@ -16,18 +16,14 @@ from backend.contracts.events.runtime import RunEvent
 from backend.contracts.modules.loop import (
     ActionRequest,
     DecisionProposal,
-    PerceivedContext,
+    LedgerMessage,
     ReasoningInput,
     ToolSpec,
 )
-from backend.contracts.modules.perception import ContextAssembly
 from backend.contracts.ports import EventSink
 from backend.contracts.schemas.core import ModuleRequest, PortError
 from backend.adapters.llm.budget import BudgetTransport, ModelBudget
-from backend.adapters.llm.compaction import COMPACT_PROMPT
-from backend.adapters.llm.decision import DeliveryText
 from backend.adapters.llm.public_text import PublicText
-from backend.adapters.llm.reading import reading_view, reference_view
 from backend.adapters.llm.endpoint_policy import (
     EndpointPolicyError,
     local_model_hosts_enabled,
@@ -207,9 +203,6 @@ def upstream_status_error(settings: Settings, status_code: int, body_text: str) 
 
 
 class DeepSeekModel:
-    def _explicit(self, purpose):
-        return self.settings.model.decision_protocol == "explicit" and purpose != "compaction"
-
     def __init__(
         self,
         settings: Settings,
@@ -221,6 +214,7 @@ class DeepSeekModel:
         self.settings, self.events = settings, events
         self._continuations: dict[str, dict] = {}
         self._last_input_tokens: dict[str, int] = {}
+        self._last_usage: dict[str, dict] = {}
         self.budget = ModelBudget(settings)
         try:
             validate_model_endpoint(
@@ -244,25 +238,54 @@ class DeepSeekModel:
     def supports_images(self):
         return self.budget.capability.image_transport != "none"
 
-    def note_usage(self, run_id: str, usage_metrics: dict[str, int | float] | None) -> None:
+    def note_usage(
+        self,
+        run_id: str,
+        usage_metrics: dict[str, int | float] | None,
+        *,
+        ttft_ms: float | None = None,
+        duration_ms: int | None = None,
+        http_status: int | None = None,
+        finish_reason: str | None = None,
+    ) -> None:
         if isinstance(usage_metrics, dict) and int(usage_metrics.get("input_tokens") or 0) > 0:
             self._last_input_tokens[run_id] = int(usage_metrics["input_tokens"])
+        snapshot = dict(usage_metrics) if isinstance(usage_metrics, dict) else {}
+        if ttft_ms is not None:
+            snapshot["ttft_ms"] = ttft_ms
+        if duration_ms is not None:
+            snapshot["duration_ms"] = duration_ms
+        if http_status is not None:
+            snapshot["http_status"] = http_status
+        if finish_reason is not None:
+            snapshot["finish_reason"] = finish_reason
+        if snapshot:
+            if not hasattr(self, "_last_usage"):
+                self._last_usage = {}
+            self._last_usage[run_id] = snapshot
 
     def last_input_tokens(self, run_id: str) -> int:
         return int(getattr(self, "_last_input_tokens", {}).get(run_id, 0) or 0)
 
+    def last_usage(self, run_id: str) -> dict | None:
+        val = getattr(self, "_last_usage", {}).get(run_id)
+        return dict(val) if isinstance(val, dict) else None
+
     def allocate_tool_context(self, used_tokens, call_count, image_count=0):
         return self.budget.allocate_tool_context(used_tokens, call_count, image_count)
 
-    def estimate_context(self, items, tools, *, run_id):
+    def estimate_context(self, system_prompt: str, messages: list[LedgerMessage], tools: list[ToolSpec], *, run_id: str, mode: str | None = None, purpose: str = "main"):
         request = ModuleRequest(
             run_id=run_id,
             call_id="context-estimate",
+            context={"mode": mode} if mode else None,
             input=ReasoningInput(
-                perceived=PerceivedContext(
-                    run_id=run_id, items=items, assembly=ContextAssembly()
-                ),
+                run_id=run_id,
+                system_prompt=system_prompt,
+                messages=messages,
                 tools=tools,
+                mode=mode,
+                purpose=purpose,
             ),
         )
         packet = self._payload(request)
@@ -276,6 +299,7 @@ class DeepSeekModel:
     async def __aexit__(self, *_):
         self._continuations.clear()
         getattr(self, "_last_input_tokens", {}).clear()
+        getattr(self, "_last_usage", {}).clear()
         await self.client.aclose()
 
     def export_run_state(self, run_id):
@@ -298,6 +322,7 @@ class DeepSeekModel:
     def close_run(self, run_id):
         getattr(self, "_continuations", {}).pop(run_id, None)
         getattr(self, "_last_input_tokens", {}).pop(run_id, None)
+        getattr(self, "_last_usage", {}).pop(run_id, None)
 
     @staticmethod
     def _decision_key(kind, text, missing_inputs):
@@ -312,9 +337,9 @@ class DeepSeekModel:
             for call in message.get("tool_calls") or []:
                 if call["id"] in state["tools"]:
                     call["id"] += "--" + request.call_id
-        decision = self._decision_from_message(message, finish_reason, purpose=request.input.purpose)
+        decision = self._decision_from_message(message, finish_reason)
         if decision.answer:
-            decision.answer = PublicText(request.input.perceived.items).render(decision.answer)
+            decision.answer = PublicText(request.input.messages).render(decision.answer)
         if state is not None:
             frame = hashlib.sha256(reasoning.encode()).hexdigest()
             state["frames"][frame] = reasoning
@@ -329,32 +354,34 @@ class DeepSeekModel:
         return [{k:v for k,v in message.items() if k != "reasoning_content"} for message in self._messages(request)]
 
     def _tools(self, value: ReasoningInput):
-        from backend.adapters.llm.deepseek_codec import build_tools
+        from backend.adapters.llm.codec_openai_chat import build_tools
         return build_tools(self, value)
 
     def _control_tools(self, purpose: str) -> list[ToolSpec]:
-        from backend.adapters.llm.deepseek_codec import build_control_tools
+        from backend.adapters.llm.codec_openai_chat import build_control_tools
         return build_control_tools(self, purpose)
 
     def _messages(self, request: ModuleRequest[ReasoningInput]) -> list[dict]:
-        from backend.adapters.llm.deepseek_codec import build_messages
-        return build_messages(self, request)
+        from backend.adapters.llm.codec_openai_chat import build_chat_messages
+        return build_chat_messages(self, request)
 
     def _payload(self, request: ModuleRequest[ReasoningInput]) -> dict:
-        from backend.adapters.llm.deepseek_codec import build_payload
-        return build_payload(self, request)
+        from backend.adapters.llm.codec_openai_chat import build_chat_payload
+        return build_chat_payload(self, request)
 
     def _decision_from_message(self, message: dict, finish_reason: str | None, *, purpose="main"):
-        from backend.adapters.llm.deepseek_codec import decode_message_decision
-        return decode_message_decision(self, message, finish_reason, purpose=purpose)
+        from backend.adapters.llm.codec_openai_chat import decode_native_decision
+        return decode_native_decision(self, message, finish_reason)
 
     async def decide(self, request: ModuleRequest[ReasoningInput]) -> DecisionProposal:
         began = perf_counter()
         tokens = None
         usage_metrics = None
+        http_status = None
+        finish_reason = None
         status = "failed"
         try:
-            from backend.adapters.llm.deepseek_codec import infer_run_mode
+            from backend.adapters.llm.codec_openai_chat import infer_run_mode
 
             response = await self.client.post(
                 self.settings.model.endpoint,
@@ -364,6 +391,7 @@ class DeepSeekModel:
                     "x-zhouxu-mode": infer_run_mode(request) or "",
                 },
             )
+            http_status = response.status_code
             if not response.is_success:
                 raise upstream_status_error(self.settings, response.status_code, _sync_error_body(response))
             data = response.json()
@@ -374,10 +402,11 @@ class DeepSeekModel:
             elif isinstance(usage, dict) and isinstance(usage.get("total_tokens"), int):
                 tokens = usage["total_tokens"]
             choice = data["choices"][0]
-            decision = self._decode_message(request, choice["message"], choice.get("finish_reason"))
+            finish_reason = choice.get("finish_reason")
+            decision = self._decode_message(request, choice["message"], finish_reason)
             status = "ok"
             if decision.answer:
-                decision.answer = PublicText(request.input.perceived.items).render(
+                decision.answer = PublicText(request.input.messages).render(
                     decision.answer
                 )
             return decision
@@ -393,7 +422,13 @@ class DeepSeekModel:
             ) from None
         finally:
             elapsed = perf_counter() - began
-            self.note_usage(request.run_id, usage_metrics)
+            self.note_usage(
+                request.run_id,
+                usage_metrics,
+                duration_ms=int(elapsed * 1000),
+                http_status=http_status,
+                finish_reason=finish_reason,
+            )
             log_model_usage(
                 logging.getLogger(__name__),
                 run_id=request.run_id,

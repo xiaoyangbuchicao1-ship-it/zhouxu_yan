@@ -3,8 +3,8 @@ import test from "node:test";
 
 test("管理台导航只展示已经接通的页面", async () => {
   const { adminNavigation } = await import("../src/features/admin/lib/admin-navigation.ts");
-  assert.deepEqual(adminNavigation.map(item => item.label), ["总览", "账户", "模型", "技能", "工具", "数据库", "审计"]);
-  assert.deepEqual(adminNavigation.map(item => item.to), ["/admin/overview", "/admin/accounts", "/admin/models", "/admin/skills", "/admin/tools", "/admin/data", "/admin/audit"]);
+  assert.deepEqual(adminNavigation.map(item => item.label), ["总览", "可观测", "账户", "模型", "技能", "工具", "数据库", "审计"]);
+  assert.deepEqual(adminNavigation.map(item => item.to), ["/admin/overview", "/admin/observability", "/admin/accounts", "/admin/models", "/admin/skills", "/admin/tools", "/admin/data", "/admin/audit"]);
   assert.equal(new Set(adminNavigation.map(item => item.to)).size, adminNavigation.length);
 });
 

@@ -2,18 +2,14 @@ export type ConversationActivityState = "running" | "attention" | "done" | "erro
 
 export const ACTIVE_RUN_STATUSES = new Set<string>([
   "queued",
-  "preparing",
   "running",
-  "pausing",
-  "resuming",
-  "retrying",
 ]);
 
 const TERMINAL_OR_ATTENTION_STATUSES = new Set<string>([
   "succeeded",
   "failed",
   "waiting_user",
-  "paused",
+  "cancelled",
 ]);
 
 const STALE_NON_ACTIVE_CARD_GRACE_MS = 8000;
@@ -46,7 +42,7 @@ export interface ConversationTransitionResult {
 }
 
 function isServerRunning(chat: ConversationActivitySnapshot): boolean {
-  if (chat.latest_run_status === "waiting_user" || chat.latest_run_status === "paused") {
+  if (chat.latest_run_status === "waiting_user") {
     return false;
   }
   return (
@@ -216,11 +212,10 @@ export function computeConversationActivity(
     );
     const localRunning = freshCards.some(card => ACTIVE_RUN_STATUSES.has(card.status));
     const localAttention = freshCards.some(
-      card => card.status === "waiting_user" || card.status === "paused",
+      card => card.status === "waiting_user",
     );
     const serverRunning = (chat.active_run_count ?? 0) > 0 && chat.latest_run_status !== "waiting_user";
-    const serverAttention =
-      chat.latest_run_status === "waiting_user" || chat.latest_run_status === "paused";
+    const serverAttention = chat.latest_run_status === "waiting_user";
     if (localRunning || serverRunning) {
       result[chat.id] = "running";
     } else if (localAttention || serverAttention) {

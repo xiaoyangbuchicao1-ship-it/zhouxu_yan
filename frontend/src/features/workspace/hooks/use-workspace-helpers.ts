@@ -51,7 +51,7 @@ export interface PendingTurn {
   sources: SourceReference[];
   artifacts: Artifact[];
   recovery: RunRecovery;
-  state: "receiving" | "pausing" | "waiting" | "succeeded" | "failed" | "cancelled" | "paused";
+  state: "receiving" | "waiting" | "succeeded" | "failed" | "cancelled";
   status: RunStatus;
   revision: number;
   createdAt?: string;
@@ -75,14 +75,12 @@ export interface WorkspaceTaskContext {
   completionSoundEnabled?: boolean;
 }
 
-export const TERMINAL_RUN_STATUSES = new Set<RunStatus>(["succeeded", "failed", "cancelled", "paused"]);
+export const TERMINAL_RUN_STATUSES = new Set<RunStatus>(["succeeded", "failed", "cancelled"]);
 
 export function stateForRunStatus(status: RunStatus): PendingTurn["state"] {
   if (status === "waiting_user") return "waiting";
-  if (status === "pausing") return "pausing";
   if (status === "failed") return "failed";
   if (status === "cancelled") return "cancelled";
-  if (status === "paused") return "paused";
   if (status === "succeeded") return "succeeded";
   return "receiving";
 }
@@ -209,7 +207,7 @@ export function useConversationRuntimeSync(deps: {
   const { id, api, turn, detailData, cards, setCards, setNotice, sequences, applyRun, observe, report } = deps;
 
   useEffect(() => {
-    if (!id || !turn?.runId || !["running", "pausing"].includes(turn.status)) return;
+    if (!id || !turn?.runId || turn.status !== "running") return;
     const controller = new AbortController();
     const runId = turn.runId;
     let pending = false;
@@ -231,7 +229,7 @@ export function useConversationRuntimeSync(deps: {
     if (!id) return;
     const controller = new AbortController();
     void api.snapshot(id, controller.signal).then(async ({ snapshot }) => {
-      const activeStatuses = new Set<RunStatus>(["queued", "preparing", "running", "waiting_user", "pausing", "resuming", "retrying"]);
+      const activeStatuses = new Set<RunStatus>(["queued", "running", "waiting_user"]);
       const activeRuns = snapshot.runs.filter((r) => activeStatuses.has(r.status));
       const all = detailData?.linked_resources || [];
       for (const run of activeRuns) {
@@ -251,7 +249,7 @@ export function useConversationRuntimeSync(deps: {
       }
       if (activeRuns.length === 0 && snapshot.runs.length > 0 && !controller.signal.aborted) {
         const latest = snapshot.runs[snapshot.runs.length - 1];
-        if (latest.status === "paused" || (latest.status === "failed" && latest.recovery?.can_continue)) {
+        if (latest.status === "failed" && latest.recovery?.can_continue) {
           sequences.current[latest.run_id] = latest.last_sequence || 0;
           await applyRun(id, latest, all.filter((m) => latest.payload.attached_material_ids?.includes(m.id)));
         }

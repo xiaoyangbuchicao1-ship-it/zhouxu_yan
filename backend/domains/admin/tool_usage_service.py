@@ -33,9 +33,27 @@ def _skill_id(arguments: object) -> str | None:
 
 
 def skills_from_state(state: dict) -> list[dict]:
-    """读取次数来自检查点内的 read_skill 请求（按 action_id 去重），无请求记录时回退到回执。"""
+    """读取次数来自新 Ledger 消息、旧 records 检查点或回执（按 action_id 去重）。"""
     reads: dict[str, set[str]] = {}
     seen_actions: set[str] = set()
+    for msg in state.get("messages") or []:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        for call in msg.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function") or {}
+            if fn.get("name") != "read_skill":
+                continue
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            sid = _skill_id(args)
+            if sid:
+                aid = str(call.get("id") or "")
+                reads.setdefault(sid, set()).add(aid)
+                seen_actions.add(aid)
     for record in state.get("records") or []:
         if not isinstance(record, dict):
             continue

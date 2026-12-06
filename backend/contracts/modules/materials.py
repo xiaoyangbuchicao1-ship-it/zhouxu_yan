@@ -142,3 +142,16 @@ class MaterialReadOutput(Contract):
     truncated: bool = False
     next_cursor: str | None = None
     image_data_url: str | None = None
+
+
+class MaterialCandidate(Contract):
+    """Candidate reading summary for a parsed run material."""
+
+    id: str
+    type: str = "resource"
+    source: str = "user.material"
+    role: str = "user"
+    kind: str = "material.reading_view"
+    status: str | None = None
+    body: dict[str, Any] = Field(default_factory=dict)
+    identity_labels: dict[str, str] = Field(default_factory=dict)

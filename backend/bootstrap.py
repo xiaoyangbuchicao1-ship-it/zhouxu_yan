@@ -26,12 +26,7 @@ from backend.contracts.ports import (
 )
 from backend.contracts.schemas.core import ModuleResponse, PortError
 from backend.domains.agent.action import RegisteredAction
-from backend.domains.agent.context_recovery import ContextRecovery
 from backend.domains.agent.kernel import Harness
-from backend.domains.agent.memory.service import InMemoryMemory
-from backend.domains.agent.perception.service import TextPerception
-from backend.domains.agent.reasoning import ModelReasoning
-from backend.domains.agent.reflection import RuleReflection
 from backend.skills.registry import default_skill_registry
 
 
@@ -105,11 +100,8 @@ def build_harness(
             raise ValueError("invalid_tool_registration")
 
     return Harness(
-        perception=TextPerception(settings, model_context=context_model, streams=streams),
-        memory=InMemoryMemory(max_items=settings.memory.max_recall_items, unified_budget=True),
-        reasoning=ModelReasoning(model, settings, streams=streams),
+        model=model,
         action=RegisteredAction({name: pair[1] for name, pair in registered.items()}, settings),
-        reflection=RuleReflection(settings),
         settings=settings,
         tools=[
             pair[0]
@@ -122,7 +114,6 @@ def build_harness(
         material_tool=material_tool,
         material_search_tool=material_search_tool,
         model_context=context_model,
-        context_recovery=ContextRecovery(model, context_model, settings, catalog),
         execution_tools=execution_tools,
     )
 

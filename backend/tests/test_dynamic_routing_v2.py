@@ -13,8 +13,7 @@ from pydantic import SecretStr
 
 from backend.config.settings import AuthSettings, DatabaseSettings, load_settings
 from backend.contracts.model_profiles import ModelCapabilityFlags, ModelProfile
-from backend.contracts.modules.loop import PerceivedContext, ReasoningInput
-from backend.contracts.modules.perception import ContextAssembly, ContextItem
+from backend.contracts.modules.loop import LedgerMessage, ReasoningInput
 from backend.contracts.schemas.core import ModuleRequest
 from backend.core.db import Database
 from backend.adapters.llm.directory import RuntimeModelRevision
@@ -52,19 +51,9 @@ class DynamicRoutingV2Tests(unittest.IsolatedAsyncioTestCase):
                         run_id="r1",
                         call_id="c1",
                         input=ReasoningInput(
-                            perceived=PerceivedContext(
-                                run_id="r1",
-                                items=[
-                                    ContextItem(
-                                        id="current-user",
-                                        type="message",
-                                        source="user",
-                                        role="user",
-                                        body={"goal": "你好"},
-                                    )
-                                ],
-                                assembly=ContextAssembly(),
-                            ),
+                            run_id="r1",
+                            system_prompt="测试助手。",
+                            messages=[LedgerMessage(role="user", content="你好")],
                             tools=[],
                         ),
                     )

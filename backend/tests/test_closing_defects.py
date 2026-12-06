@@ -253,31 +253,10 @@ class AdminClosingTests(unittest.TestCase):
 
 
 class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
-    async def test_steer_validates_attached_material_ids(self):
-        from backend.domains.workspace import runs_router
-
-        run = RunEnvelope(session_id="conv", conversation_id="conv", account_id="user", payload={"text": "旧问题", "mode": "work"}, status="running")
-        coordinator = SimpleNamespace(steer=AsyncMock(return_value=(None, run)))
-        ws = SimpleNamespace(list_conversation_material_ids=lambda **_: [])
-        state = SimpleNamespace(run_coordinator=coordinator, workspace_service=ws)
-        request = SimpleNamespace(app=SimpleNamespace(state=state))
-        body = WorkbenchSubmitRunRequest(conversation_id="conv", text="补充", dispatch_mode="steer", target_run_id=run.run_id, attached_material_ids=["m-attached"])
-        principal = SimpleNamespace(id="user", role="user")
-        with (
-            patch.object(runs_router, "_require_conv_owner", return_value=SimpleNamespace(mode="work")),
-            patch.object(runs_router, "_resolve_run_facts", return_value={}),
-            patch.object(runs_router, "_resolve_model_for_run", return_value=("model", "none", None)),
-            patch.object(runs_router, "_resolve_material_ids") as resolve_material_ids,
-            patch.object(runs_router, "_sync"),
-            patch.object(runs_router, "workbench_run_view", return_value=workbench_run_view(run)),
-        ):
-            await runs_router.submit_run("conv", body, request, principal)
-        resolve_material_ids.assert_any_call(request, principal, "conv", ["m-attached"])
-
     async def test_progress_sequence_reaches_hot_store_and_scheduler_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = SQLiteRunStore(Path(tmp) / "runs.sqlite3")
-            run = RunEnvelope(session_id="conv", conversation_id="conv", account_id="user", payload={"text": "x"}, status="paused")
+            run = RunEnvelope(session_id="conv", conversation_id="conv", account_id="user", payload={"text": "x"}, status="failed")
             await store.save(PersistedSession(snapshot=SessionSnapshot(session_id="conv", active_run_id=None, runs=[run]), input_requests=[]))
             hub = EventHub(store)
             hub.emit_stream(StreamEvent(run_id=run.run_id, type="progress", stage="paper_searching", detail="命中"))
@@ -325,68 +304,6 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(projected[0].label, "服务器繁忙，请稍后再试")
         finally:
             release.set()
-            await coordinator.shutdown()
-
-    async def test_continue_run_clears_stale_steer_and_avoids_delivered_stage_duplication(self):
-        from backend.contracts.modules.loop import RunInput, RunResult
-        from backend.domains.agent.executor import HarnessRunExecutor
-        from backend.domains.workspace.coordinator import RunCoordinator
-
-        captured = {}
-
-        class FakeHarness:
-            settings = SimpleNamespace(
-                model=SimpleNamespace(thinking_mode="none"),
-                prompts={"continue_visible": "已展示前文"},
-            )
-            streams = None
-
-            async def run(self, value, control, *, recovery=None, **kwargs):
-                captured["facts"] = dict(value.facts)
-                captured["recovery"] = dict(recovery or {})
-                return RunResult(run_id=kwargs["run_id"], status="succeeded", answer="全新撰写完成", elapsed_seconds=0.01)
-
-        store = None
-        harness = FakeHarness()
-        executor = HarnessRunExecutor(harness)
-        coordinator = RunCoordinator(executor, run_store=store)
-        try:
-            _, created = await coordinator.submit(
-                session_id="conv-c",
-                conversation_id="conv-c",
-                account_id="u1",
-                payload=RunInput(
-                    text="写论文",
-                    mode="work",
-                    facts={"user_answers": {"req-up": "升级工作模式", "steer:old": "先汇报进展然后停下"}},
-                ),
-            )
-            # Wait for initial run completion then pause/fail state simulation via checkpointed run envelope
-            for _ in range(40):
-                cur = await coordinator.run(session_id="conv-c", run_id=created.run_id)
-                if cur.status == "succeeded":
-                    break
-                await __import__("asyncio").sleep(0.01)
-            # Re-test directly against scheduler session envelope with partial_output & paused status
-            async with coordinator.scheduler._lock:
-                s = coordinator.scheduler._require_session("conv-c")
-                r = s.runs[created.run_id]
-                r.status = "paused"
-                r.partial_output = "进展：还没有写，请回复继续。"
-                r.execution_state = {"schema_version": 2, "has_checkpoint": True}
-            captured.clear()
-            await coordinator.continue_run(session_id="conv-c", run_id=created.run_id)
-            for _ in range(40):
-                cur = await coordinator.run(session_id="conv-c", run_id=created.run_id)
-                if cur.status == "succeeded":
-                    break
-                await __import__("asyncio").sleep(0.01)
-            answers = captured["facts"].get("user_answers") or {}
-            self.assertNotIn("steer:old", answers)
-            self.assertEqual(answers.get("req-up"), "升级工作模式")
-            self.assertEqual(captured["recovery"].get("delivered_stages", []), [])
-            self.assertTrue(captured["recovery"].get("continuation_guidance"))
-        finally:
             await coordinator.shutdown()
 
     def test_anthropic_truncated_tool_json_at_max_tokens_normalizes_to_length(self):
@@ -458,51 +375,40 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ctx.exception.error.retryable)
         self.assertIn("Upstream stream dropped", ctx.exception.detail.get("upstream_message", ""))
 
-    def test_dynamic_runtime_state_items_stay_at_tail_for_prefix_cache(self):
+    def test_append_only_ledger_keeps_prefix_stable_for_cache(self):
         from backend.adapters.llm.deepseek import DeepSeekModel
         from backend.adapters.storage.memory_events import MemoryEventSink
-        from backend.contracts.modules.loop import PerceivedContext, ReasoningInput, RunInput
-        from backend.contracts.modules.memory import MemoryRecord, TaskState, TaskStep
-        from backend.contracts.modules.perception import ContextAssembly, ContextItem
+        from backend.contracts.modules.loop import ActionResult, LedgerMessage, ReasoningInput
         from backend.contracts.schemas.core import ModuleRequest
-        from backend.domains.agent.perception.inventory import organize_context
-        from backend.domains.agent.perception.normalize import normalize_context
+        from backend.domains.agent.ledger import MessageLedger, encode_tool_result_for_ledger
         from pydantic import SecretStr
 
         settings = load_settings().model_copy(deep=True)
         model = DeepSeekModel(settings, SecretStr("k"), MemoryEventSink())
-        run_input = RunInput(text="海商法第22条", mode="chat")
-        rec_call = MemoryRecord(
-            record_id="rec-call-1", session_id="s1", run_id="r1", task_id="t1", source="reasoning", kind="decision",
-            body={"proposal": {"kind": "action", "action_requests": [{"action_id": "a1", "tool_name": "dynamic_rag_search", "arguments": {"query": "海商法第22条"}}]}},
+        ledger = MessageLedger()
+        ledger.append(LedgerMessage(role="user", origin_run_id="r1", content="海商法第22条"))
+        ledger.append(
+            LedgerMessage(
+                role="assistant",
+                origin_run_id="r1",
+                tool_calls=[{"id": "a1", "type": "function", "function": {"name": "dynamic_rag_search", "arguments": '{"query":"海商法第22条"}'}}],
+            )
         )
-        rec_act = MemoryRecord(
-            record_id="rec-act-1", session_id="s1", run_id="r1", task_id="t1", source="action", kind="tool_reference",
-            body={"action": {"tool_name": "dynamic_rag_search", "action_id": "a1", "outcome": "ok", "result": {"hits": [{"text": "第二十二条 船舶优先权"}]}}},
-        )
-        task1 = TaskState(session_id="s1", task_id="t1", goal="海商法第22条", steps=[TaskStep(step_id="a1", title="检索法规", status="completed")])
-        items1 = organize_context(normalize_context(run_input, [rec_call, rec_act], [], run_id="r1", task_state=task1), settings.context_policy)
-        req1 = ModuleRequest(run_id="r1", call_id="c1", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items1, assembly=ContextAssembly()), tools=[]))
-        msgs1 = model._messages(req1)
+        c1, m1 = encode_tool_result_for_ledger(ActionResult(tool_name="dynamic_rag_search", action_id="a1", outcome="ok", result={"hits": [{"text": "第二十二条 船舶优先权"}]}))
+        ledger.append(LedgerMessage(role="tool", tool_call_id="a1", tool_name="dynamic_rag_search", origin_run_id="r1", content=c1, meta=m1))
+        msgs1 = model._messages(ModuleRequest(run_id="r1", call_id="c1", input=ReasoningInput(run_id="r1", system_prompt="SYS", messages=list(ledger.messages), tools=[])))
 
-        rec_call2 = MemoryRecord(
-            record_id="rec-call-2", session_id="s1", run_id="r1", task_id="t1", source="reasoning", kind="decision",
-            body={"proposal": {"kind": "action", "action_requests": [{"action_id": "a2", "tool_name": "search_cases", "arguments": {"query": "船舶优先权"}}]}},
+        ledger.append(
+            LedgerMessage(
+                role="assistant",
+                origin_run_id="r1",
+                tool_calls=[{"id": "a2", "type": "function", "function": {"name": "search_cases", "arguments": '{"query":"船舶优先权"}'}}],
+            )
         )
-        rec_act2 = MemoryRecord(
-            record_id="rec-act-2", session_id="s1", run_id="r1", task_id="t1", source="action", kind="tool_reference",
-            body={"action": {"tool_name": "search_cases", "action_id": "a2", "outcome": "ok", "result": {"cases": [{"title": "案例1"}]}}},
-        )
-        task2 = TaskState(
-            session_id="s1", task_id="t1", goal="海商法第22条",
-            steps=[TaskStep(step_id="a1", title="检索法规", status="completed"), TaskStep(step_id="a2", title="检索案例", status="completed")],
-        )
-        skill_cand = ContextItem(id="active-skill-state", type="message", source="harness", role="user", kind="skill.activation", body={"skills": [{"skill_id": "maritime-legal-research", "version": "1"}]})
-        items2 = organize_context(normalize_context(run_input, [rec_call, rec_act, rec_call2, rec_act2], [skill_cand], run_id="r1", task_state=task2), settings.context_policy)
-        req2 = ModuleRequest(run_id="r1", call_id="c2", input=ReasoningInput(perceived=PerceivedContext(run_id="r1", items=items2, assembly=ContextAssembly()), tools=[]))
-        msgs2 = model._messages(req2)
+        c2, m2 = encode_tool_result_for_ledger(ActionResult(tool_name="search_cases", action_id="a2", outcome="ok", result={"cases": [{"title": "案例1"}]}))
+        ledger.append(LedgerMessage(role="tool", tool_call_id="a2", tool_name="search_cases", origin_run_id="r1", content=c2, meta=m2))
+        msgs2 = model._messages(ModuleRequest(run_id="r1", call_id="c2", input=ReasoningInput(run_id="r1", system_prompt="SYS", messages=list(ledger.messages), tools=[])))
 
-        # Prefix covering system + current_user_request + round-1 tool_call + round-1 tool_result must be byte-identical.
         prefix_end = next(i for i, m in enumerate(msgs1) if m.get("role") == "tool") + 1
         self.assertGreaterEqual(prefix_end, 4)
         self.assertEqual(msgs1[:prefix_end], msgs2[:prefix_end])
@@ -557,9 +463,9 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
                 progress={"stages": [{"stage": "paper_searching", "label": "检索论文", "detail": "命中 6 条"}]},
             )
             records = ws.context_records(account_id="u1", conversation_id=conv.id, exclude_run_id="r2")
-            assistant_notes = [r for r in records if r.source == "history"]
+            assistant_notes = [r for r in records if r.get("role") == "assistant"]
             self.assertEqual(len(assistant_notes), 1)
-            self.assertIn("检索论文", assistant_notes[0].body.get("text", ""))
+            self.assertIn("检索论文", assistant_notes[0].get("content", ""))
         finally:
             db.dispose()
 

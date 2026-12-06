@@ -1,4 +1,4 @@
-"""调度器会话状态与终态结果投影辅助。"""
+"""调度器会话状态与终态结果投影辅助（v2 收敛终态机）。"""
 
 from __future__ import annotations
 
@@ -40,23 +40,12 @@ def restore_session_state(
     )
     session.active_run_id = None
     for run in session.runs.values():
-        if not run.continuation_guidance:
-            saved_guidance = run.execution_state.get("continuation_guidance", [])
-            if isinstance(saved_guidance, list) and all(isinstance(i, str) for i in saved_guidance):
-                run.continuation_guidance = saved_guidance[-8:]
-        if run.status == "pausing":
-            run.status = "paused"
-            run.paused_at = datetime.now(timezone.utc)
-            run.revision += 1
-        elif run.status == "running":
-            if run.partial_output:
-                run.execution_state.setdefault("schema_version", 2)
-                run.execution_state["resume_visible_output"] = run.partial_output
+        if run.status == "running":
             if run.restart_requeue_count >= max_restart_requeues:
                 run.status = "failed"
                 run.error = Error(
                     code="restart_interrupted",
-                    message="服务重启中断了这次任务，已停止自动重排；进度已保留，如需继续请手动点击继续。",
+                    message="服务重启中断了这次任务，已停止自动重排；进度已保留，如需继续请发送新消息。",
                     retryable=True,
                 )
                 run.completed_at = datetime.now(timezone.utc)
@@ -86,7 +75,6 @@ def apply_run_outcome(session: SessionRuntime, run: RunEnvelope, outcome: RunRes
     run.revision += 1
     if outcome.status in {"succeeded", "failed", "cancelled"}:
         run.completed_at = datetime.now(timezone.utc)
-    if outcome.status in {"succeeded", "failed", "cancelled"}:
         run.status = outcome.status  # type: ignore[assignment]
         return
     if outcome.status == "waiting_user":
@@ -100,14 +88,9 @@ def apply_run_outcome(session: SessionRuntime, run: RunEnvelope, outcome: RunRes
         questions = outcome.missing_inputs or [
             outcome.error.message if outcome.error is not None else "请补充继续执行所需的必要信息。"
         ]
-        # C3: 一次追问所有问题统一打包进单张 ClarificationBatch InputRequest
         req = build_input_request(session_id=run.session_id, run_id=run.run_id, raw_questions=questions)
         session.requests[req.request_id] = req
         run.pending_request_ids.append(req.request_id)
-        return
-    if outcome.status == "yielded":
-        run.status = "queued"
-        session.queue.appendleft(run.run_id)
         return
     run.status = "failed"
     run.error = Error(code="invalid_executor_status", message="invalid run status")

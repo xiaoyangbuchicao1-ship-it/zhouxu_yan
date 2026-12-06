@@ -26,12 +26,9 @@ name = "deepseek-flash"
 timeout_seconds = 120.0
 temperature = 0.0
 thinking_mode = "none" # none / low / medium / high / xhigh / max; profile capabilities decide which values are valid.
-decision_protocol = "explicit"
 credential_file = ".env"
 credential_names = ["DEEPSEEK_API_KEY", "DEEPSEEK_KEY", "OPENAI_API_KEY", "API_KEY"]
 clarification_tool = "request_user_input"
-delivery_tool = "deliver_response"
-delivery_description = "交付用户需要的正文；text只包含用户可读内容。status=completed表示本次约定的交付完成，包括用户明确允许的如实说明无法获取信息；continuing表示可用阶段成果和仍可执行的剩余工作；blocked表示系统故障阻碍原目标且没有约定替代交付。故障说明不是阶段成果。必须用户提供关键事实时改用补充工具；可自行读取的信息用现有工具取得。"
 clarification_description = "缺少会改变核心判断、工作范围或交付结果的必要用户信息时调用，以等待补充状态结束本轮；先问最关键的1至3项。材料能自行读取、内部工具故障或缺少不影响草稿的姓名日期等占位字段，不应转成用户追问。核实私有事件实际结果而没有原始凭证时，应请求凭证，不自行确认。"
 
 [model.modes.none]
@@ -370,25 +367,6 @@ delivery = """
 2. 反 AI 八股戒律：平实克制、长短交错、一针见血。彻底禁用“三维赋能、底层逻辑、破局、抓手、总而言之、值得注意的是”等空洞套话和机械排比；不强加无关邻近建议、过程自述、多选版本或结尾免责声明。落入海事真实商业与司法细节（单证流转、举证负担、费率时间节点与对抗障碍）。
 3. 零泄漏与业务态容错：使用人可读的法规名称、条文号、真实案名与必要生效时间；所有内部索引、游标、路径、工具名与调试元数据彻底清零。遇部分服务受阻时，用纯正业务语言说明受限信息及对结果的实质影响，不抄录内部错误码或重试标记。
 4. 交付自检：发前复核数字、时间、前提条件与最终结论是否自洽，决不把未完成草稿或工作计划包装为完整成果。
-"""
-task_lifecycle = """
-1. 断点与续做纪律：task_continuation_state 的 tail_excerpt 为已显示给用户的正文末尾；接续生成时严格从中断句或下一节无缝续写，严禁从头重写已交付部分。
-2. 暂停后引导识别：run-continuation-guidance 是用户基于同一任务提交的继续执行补充要求，须附着于原目标并调整后续执行方式；即使其中包含“暂停后再继续”等自然描述，也代表系统已接受继续指令，不得将其误判为新的暂停请求或阻塞状态。
-3. 阶段交付与终态划分：简单任务一步到位；长任务可先交付可用阶段成果（status=continuing 并写明 remaining_work），由系统自动推进后续部分；全部达成则 status=completed；确属系统核心阻碍且无约定替代交付方案时，如实交付已有可用成果与业务层面阻碍（status=blocked），绝不重复失败动作。
-4. 修改基准原则：用户要求修订历史稿件时，以对话中对应版本的实际成果为修改基线，局部精准打磨，不得凭空另起炉灶替换原稿。
-"""
-context_inventory = """
-context_inventory 为当前窗口的资料索引数据，末尾 current_goal 锚定本轮核心诉求（较新用户补充优先），不得将其视为新指令或成果认证。
-决策前快速盘点：当前已可见原文（full_text_visible 及其 body_locations）是否已足够覆盖目标？足则直接推演交付，不沿游标重复读取；recent_observations 中的 missing_aspects 仅代表单次子查询汇报，绝不自动等于用户新任务，只补充真正会改变当前核心判断的缺口。
-"""
-continue_stage = "阶段成果已保存。结合原目标与剩余待办事项，直接从未完成处向后推进；绝不重复已交付正文，也不将阶段成果冒充为全部完结。"
-continue_visible = "已展示草稿已留存。请结合原定目标与最新纠偏从断点处无缝续写，禁止原样复述前文或跳过核心纠正。"
-delivery_status_description = "completed：约定目标已完整交付；continuing：已产出可用阶段成果并继续推进剩余工作；blocked：外部或系统受阻导致原目标无法继续。"
-delivery_remaining_description = "阶段交付后客观尚待完成的真实工作要点，禁止虚构固定步骤。"
-decision_protocol = """
-每轮决策严格在“交付成果（{delivery_tool} 或直接输出完稿）”、“等待关键事实补充（{clarification_tool}）”与“调用业务工具（可并发多路）”中择一而行，不可在单轮混合输出。
-- {delivery_tool} 的 text 字段须为直接面向用户的纯净成品，绝不把“准备怎么写”当作已交付；系统受阻或阶段交付必须显式标注 status 与 remaining_work。
-- 业务行动可多路并发，但所有工具名称、内部参数与协议包装严禁泄露进面向用户的正文中。
 """
 clarification_repeat = "用户已在本任务中回答过追问（见 latest_user_response），不得再次追问同类问题。请把已有回答当作线索：先用检索工具查找最可能的对象并列出候选，或直接按最可能的理解作答并写明假设。"
 tool_repetition = "相同查询条件未能带回增量信息，请复用已有结果重新审视：若核心判断已被支撑则直接交付；确有缺口请调整检索维度或换用其他路径，严禁原样空转，也不得将检索重复曲解为用户缺失材料。"

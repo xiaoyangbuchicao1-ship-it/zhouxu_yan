@@ -99,44 +99,8 @@ class RunCoordinator:
             sync_run_to_ledger(self.workspace_service, account_id=run.account_id, run=run)
         return run
 
-    async def continue_run(self, *, session_id: str, run_id: str, guidance: str | None = None, payload: RunInput | None = None) -> tuple[DispatchResult, RunEnvelope]:
-        dispatch = await self.scheduler.continue_run(session_id=session_id, run_id=run_id, guidance=guidance, payload=payload)
-        run = await self.scheduler.get_run(session_id=session_id, run_id=run_id)
-        if run.account_id and self.workspace_service is not None:
-            sync_run_to_ledger(self.workspace_service, account_id=run.account_id, run=run)
-        return dispatch, run
-
     async def resume(self, *, session_id: str, run_id: str, request_id: str, answer: Any, payload: RunInput | None = None) -> tuple[DispatchResult, RunEnvelope]:
         dispatch = await self.scheduler.resume(session_id=session_id, run_id=run_id, request_id=request_id, answer=answer, payload=payload)
-        run = await self.scheduler.get_run(session_id=session_id, run_id=run_id)
-        if run.account_id and self.workspace_service is not None:
-            sync_run_to_ledger(self.workspace_service, account_id=run.account_id, run=run)
-        return dispatch, run
-
-    async def steer(self, *, session_id: str, run_id: str, payload: RunInput) -> tuple[DispatchResult, RunEnvelope]:
-        existing = await self.scheduler.get_run(session_id=session_id, run_id=run_id)
-        original = RunInput.model_validate(existing.payload)
-        facts = dict(original.facts)
-        facts.update(payload.facts)
-        updates = dict(facts.get("user_answers", {}))
-        updates["steer:" + uuid4().hex] = payload.text
-        facts["user_answers"] = updates
-        merged = original.model_copy(
-            update={
-                "facts": facts,
-                "material_ids": payload.material_ids or original.material_ids,
-                "constraints": list(dict.fromkeys(original.constraints + payload.constraints)),
-                "attached_material_ids": list(dict.fromkeys(original.attached_material_ids + payload.attached_material_ids)),
-            }
-        )
-        dispatch = await self.scheduler.steer(session_id=session_id, run_id=run_id, payload=merged)
-        run = await self.scheduler.get_run(session_id=session_id, run_id=run_id)
-        if run.account_id and self.workspace_service is not None:
-            sync_run_to_ledger(self.workspace_service, account_id=run.account_id, run=run)
-        return dispatch, run
-
-    async def pause(self, *, session_id: str, run_id: str) -> tuple[DispatchResult, RunEnvelope]:
-        dispatch = await self.scheduler.pause(session_id=session_id, run_id=run_id)
         run = await self.scheduler.get_run(session_id=session_id, run_id=run_id)
         if run.account_id and self.workspace_service is not None:
             sync_run_to_ledger(self.workspace_service, account_id=run.account_id, run=run)

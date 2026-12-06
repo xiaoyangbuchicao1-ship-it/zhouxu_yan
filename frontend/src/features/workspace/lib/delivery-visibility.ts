@@ -1,4 +1,4 @@
-const FINISHED = new Set(["succeeded", "paused", "failed"]);
+const FINISHED = new Set(["succeeded", "failed", "cancelled"]);
 
 /** Delivery files appear once the run has ended; an unknown (legacy) status counts as ended. */
 export function shouldShowDeliveryFiles(status: string | undefined): boolean {

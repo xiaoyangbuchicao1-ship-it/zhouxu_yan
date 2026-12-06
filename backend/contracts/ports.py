@@ -1,4 +1,3 @@
-from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, runtime_checkable
 
 from backend.contracts.events.runtime import RunEvent
@@ -16,16 +15,10 @@ from backend.contracts.modules.loop import (
     ActionRequest,
     ActionResult,
     DecisionProposal,
+    LedgerMessage,
     ReasoningInput,
     ToolSpec,
 )
-from backend.contracts.modules.memory import (
-    MemoryRecord,
-    MemoryWriteResult,
-    TaskState,
-    TaskWriteResult,
-)
-from backend.contracts.modules.perception import ContextItem
 from backend.contracts.schemas.core import ModuleRequest, ModuleResponse
 
 
@@ -34,9 +27,7 @@ class Module(Protocol):
 
 
 class ModelPort(Protocol):
-    async def decide(
-        self, request: ModuleRequest[ReasoningInput]
-    ) -> DecisionProposal: ...
+    async def decide(self, request: ModuleRequest[ReasoningInput]) -> DecisionProposal: ...
 
 
 @runtime_checkable
@@ -46,7 +37,14 @@ class ModelContextPort(Protocol):
     def context_budget(self) -> RequestBudget: ...
 
     def estimate_context(
-        self, items: list[ContextItem], tools: list[ToolSpec], *, run_id: str
+        self,
+        system_prompt: str,
+        messages: list[LedgerMessage],
+        tools: list[ToolSpec],
+        *,
+        run_id: str,
+        mode: str | None = None,
+        purpose: str = "main",
     ) -> RequestEstimate: ...
 
     def supports_images(self) -> bool: ...
@@ -73,23 +71,13 @@ class ToolExecutor(Protocol):
 
 @runtime_checkable
 class ContextualToolExecutor(Protocol):
-    """Optional extension for tools needing trusted Harness correlation IDs."""
-
-    async def execute_context(
-        self, request: ModuleRequest[ActionRequest]
-    ) -> ActionResult: ...
+    async def execute_context(self, request: ModuleRequest[ActionRequest]) -> ActionResult: ...
 
 
 class ExecutionProvider(Protocol):
-    """Stable work-mode boundary shared by Docker and native providers."""
+    def registrations(self) -> dict[str, tuple[ToolSpec, ContextualToolExecutor]]: ...
 
-    def registrations(
-        self,
-    ) -> dict[str, tuple[ToolSpec, ContextualToolExecutor]]: ...
-
-    async def execute(
-        self, name: str, request: ModuleRequest[ActionRequest]
-    ) -> ActionResult: ...
+    async def execute(self, name: str, request: ModuleRequest[ActionRequest]) -> ActionResult: ...
 
     def collect_artifacts(self, run_id: str, *, completed: bool) -> list[dict]: ...
 
@@ -116,42 +104,12 @@ class RunStore(Protocol):
     async def save(self, state: PersistedSession) -> None: ...
 
 
-class MemoryRepository(Protocol):
-    async def append(self, records: list[MemoryRecord]) -> MemoryWriteResult: ...
-
-    async def list_records(
-        self,
-        *,
-        session_id: str,
-        run_id: str | None = None,
-        task_id: str | None = None,
-        limit: int | None = None,
-        record_ids: list[str] | None = None,
-        kinds: tuple[str, ...] | None = None,
-        related_to: list[str] | None = None,
-    ) -> list[MemoryRecord]: ...
-
-    async def count_session_records(self, *, session_id: str) -> int: ...
-
-    async def get_task(self, *, session_id: str, task_id: str) -> TaskState | None: ...
-
-    async def save_task(
-        self, state: TaskState, *, expected_revision: int | None
-    ) -> TaskWriteResult: ...
-
-    async def close_run(
-        self, *, session_id: str, run_id: str, purge_session: bool = False
-    ) -> int: ...
-
-
 class QueryEmbeddingPort(Protocol):
     async def encode(self, text: str) -> list[float]: ...
 
 
 class SearchPort(Protocol):
-    async def search(
-        self, query: str | SearchPlan, filters: RetrievalFilters, limit: int
-    ) -> SearchBatch: ...
+    async def search(self, query: str | SearchPlan, filters: RetrievalFilters, limit: int) -> SearchBatch: ...
 
 
 class EvidenceReviewPort(Protocol):

@@ -85,7 +85,7 @@
 
 ### Requirement: 运行产物下载状态
 - **WHEN** 资源所有者下载某 Run 的已生成预览产物
-- **THEN** `succeeded`、`paused`、`failed` 状态允许下载已有且校验通过的产物；`queued`、`running`、`pausing`、`waiting_user` 一律拒绝下载。状态检查与文件归属检查必须同时执行。
+- **THEN** `succeeded`、`failed`、`cancelled` 状态允许下载已有且校验通过的产物；`queued`、`running`、`waiting_user` 一律拒绝下载。状态检查与文件归属检查必须同时执行。
 
 ### Requirement: 模型目录历史能力值归一
 - **WHEN** 从 SQLite 当前/历史版本读取或保存模型能力字段 `capabilities.vision`
@@ -116,3 +116,13 @@
 ### Requirement: 语料路径与历史附件降级
 - **WHEN** 显式配置 `information_cards_dir` 或从任意工作目录启动
 - **THEN** 显式目录优先，所有相对路径均锚定项目根；历史 Run 引用已删除附件时返回可继续的明确降级提示，不伪造材料内容。
+
+### Requirement: 管理台宏微观全链路可观测接口（`GET /admin/observability/*`）
+- **WHEN** 管理员请求 `GET /admin/observability/macro`（支持 `range`、`model_profile_id`、`protocol`、`account_id`、`mode` 筛选）
+- **THEN** 聚合热账 `model_calls`、`tool_calls`、`run_telemetry_summary` 与稳账元信息，返回：Run 数量与终态/边界停因分布、真实加权平均缓存命中率（`sum(cached_tokens) / sum(input_tokens)`）与 Token 趋势、端到端与单轮 P50/P95 耗时、TTFT P50/P95、模型/协议横向对比、工具调用排行（次数/成功率/平均与 P95 耗时/错误码）以及最近异常与低缓存 Run 列表；无数据时 `recorded = false` 且缺失指标为 `null`，严禁伪造 `0`；非管理员访问返回 HTTP 403/401。
+- **WHEN** 管理员请求 `GET /admin/observability/runs/{run_id}/trace`
+- **THEN** 返回该 Run 的健康摘要（平均缓存率、工具成功率、重试/压缩/前缀失效计数、论文 PDF/Word 与三库建证核验状态）及按 `round_index` 排序的逐轮模型调用卡片与工具调用卡片；历史无遥测记录的老 Run 返回 `recorded = false`；全部响应严禁包含 API 密钥、请求鉴权头、原始 System Prompt 或宿主机绝对路径。
+
+### Requirement: 精简运行控制端点（v2 终态机）
+- **WHEN** 客户端提交或控制运行任务
+- **THEN** 公开工作台接口收敛为提交（`POST /workspace/conversations/{id}/runs`）、结构化追问恢复（`POST /workspace/runs/{id}/resume`）与取消（`POST /workspace/runs/{id}/cancel`）；废弃的 `/pause`、`/continue`、`/steer` 与 `dispatch_mode in {"queue","steer"}` 一律彻底移除，不再保留兼容分支。

@@ -19,7 +19,7 @@ from backend.bootstrap import build_harness
 from backend.config.settings import load_settings
 from backend.contracts.harness.lifecycle import RunEnvelope
 from backend.contracts.model_context import ModelCapabilities, RequestBudget, RequestEstimate
-from backend.contracts.modules.loop import DecisionProposal, RunInput
+from backend.contracts.modules.loop import DecisionProposal, LedgerMessage, RunInput
 from backend.contracts.schemas.core import PortError
 from backend.domains.workspace.run_projection import workbench_run_view
 from backend.domains.workspace.stream import EventHub
@@ -33,7 +33,6 @@ def anthropic_settings():
     settings.model.endpoint = "https://native.example/v1/messages"
     settings.model.allowed_hosts = ["native.example"]
     settings.model.thinking_mode = "low"
-    settings.model.decision_protocol = "explicit"
     settings.model_capabilities["probe-test"] = ModelCapabilities(
         provider="relay", model_id="probe-test", version_or_alias="test",
         raw_context_tokens=200000, max_generation_tokens=32000,
@@ -51,10 +50,10 @@ def tool_use_response(name="zhouxu_probe_lookup"):
     }
 
 
-def answer_response(settings):
+def answer_response(_settings=None):
     return {
-        "id": "msg-2", "type": "message", "role": "assistant", "stop_reason": "tool_use",
-        "content": [{"type": "tool_use", "id": "call-2", "name": settings.model.delivery_tool, "input": {"text": "已收到：舟序"}}],
+        "id": "msg-2", "type": "message", "role": "assistant", "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": "已收到：舟序"}],
         "usage": {"input_tokens": 5, "output_tokens": 5},
     }
 
@@ -152,7 +151,7 @@ class _AskingModel:
             target=28000, warning=32000, low=24000, counting_method="utf8_upper_bound_estimate",
         )
 
-    def estimate_context(self, items, tools, *, run_id=""):
+    def estimate_context(self, system_prompt, messages, tools, **kwargs):
         return RequestEstimate(tokens=500, method="utf8_upper_bound_estimate")
 
     def allocate_tool_context(self, used_tokens, call_count, image_count=0):
@@ -203,10 +202,6 @@ class ClarificationRepeatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model.calls, 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ClaudeThinkingBindingTests(unittest.IsolatedAsyncioTestCase):
     async def _first_round(self, model, settings):
         from backend.adapters.llm.session_probe import probe_request
@@ -214,14 +209,16 @@ class ClaudeThinkingBindingTests(unittest.IsolatedAsyncioTestCase):
 
     def _round_two(self, settings, decision, *, extra_prefix: bool):
         from backend.adapters.llm.session_probe import probe_request
-        from backend.contracts.modules.perception import ContextItem, ContextLink
-        calls = [a.model_dump() for a in decision.action_requests]
-        items = []
+        calls = [
+            {"id": a.action_id, "type": "function", "function": {"name": a.tool_name, "arguments": json.dumps(a.arguments, ensure_ascii=False)}}
+            for a in decision.action_requests
+        ]
+        items: list[LedgerMessage] = []
         if extra_prefix:
-            items.append(ContextItem(id="summary:compacted", type="message", source="memory", kind="memory.summary", role="user", body={"text": "compacted prefix changed"}))
+            items.append(LedgerMessage(role="user", name="compacted_history_summary", content="compacted prefix changed"))
         items += [
-            ContextItem(id="calls", type="tool_call", source="reasoning", role="assistant", origin_run_id="probe-run", body={"calls": calls}),
-            ContextItem(id="r0", type="tool_result", source="action", role="tool", origin_run_id="probe-run", body={**calls[0], "result": {"text": "ok"}}, links=[ContextLink(relation="responds_to", target_id="calls")]),
+            LedgerMessage(role="assistant", origin_run_id="probe-run", tool_calls=calls),
+            LedgerMessage(role="tool", tool_call_id=calls[0]["id"], tool_name=decision.action_requests[0].tool_name, origin_run_id="probe-run", content='{"text":"ok"}'),
         ]
         return probe_request(settings, items)
 
@@ -341,7 +338,7 @@ class ProbeRealismTests(unittest.IsolatedAsyncioTestCase):
             result = await probe_model_session(model, settings)
         self.assertTrue(result.ok, result)
         assistant = [[b["type"] for b in m["content"]] for m in seen[1]["messages"] if m["role"] == "assistant"]
-        self.assertEqual(assistant, [["tool_use"]])
+        self.assertEqual(assistant, [["thinking", "tool_use"]])
 
     async def test_incomplete_round_is_a_failure(self):
         class _Truncating:
@@ -388,3 +385,7 @@ class UncheckedModelTests(unittest.TestCase):
             provider="relay", model_id="x", version_or_alias="x", generation_includes_thinking=True,
             image_transport="none", source=["admin"], checked_on=None, notes="unchecked",
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
