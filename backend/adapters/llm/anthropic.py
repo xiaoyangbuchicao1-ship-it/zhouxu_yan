@@ -7,8 +7,10 @@ import json
 from copy import deepcopy
 
 from backend.adapters.llm.decision import DeliveryText
+from backend.adapters.llm.deepseek import _upstream_message, is_quota_or_balance_error
 from backend.adapters.llm.deepseek_codec import infer_run_mode
 from backend.adapters.llm.protocols import NativeProtocolModel
+from backend.contracts.schemas.core import PortError
 
 
 _PREFIX_MARK = "zhouxu_prefix"
@@ -145,18 +147,35 @@ class AnthropicMessagesModel(NativeProtocolModel):
         for key in [k for k in self._sent_prefix if k[0] == run_id]:
             self._sent_prefix.pop(key, None)
 
+    def _stream_error(self, payload: dict) -> PortError:
+        raw = json.dumps(payload, ensure_ascii=False)
+        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        err_type = str(err.get("type") or "").lower()
+        detail = _upstream_message(raw) or json.dumps(payload.get("error"), ensure_ascii=False)[:240]
+        info = {"upstream_message": f"anthropic_stream_error({err_type or 'unknown'}): {detail}"[:300]}
+        if is_quota_or_balance_error(429, raw):
+            return PortError(self.settings.error("model_quota_exhausted"), info)
+        if err_type in {"api_error", "overloaded_error", "rate_limit_error"}:
+            return PortError(self.settings.error("model_unavailable", retryable=True), info)
+        return PortError(self.settings.error("model_invalid_response", retryable=True), info)
+
     def _normalize_response(self, request, data):
         if data.get("type") == "error":
-            raise ValueError("anthropic_stream_error")
-        text, calls = [], []
+            raise self._stream_error(data)
+        text, calls, has_truncated_tool = [], [], False
         for block in data["content"]:
             if block["type"] == "text":
                 text.append(block["text"])
             elif block["type"] == "tool_use":
+                if block.get("_truncated_json"):
+                    has_truncated_tool = True
+                    continue
                 calls.append({"id": block["id"], "type": "function", "function": {"name": block["name"], "arguments": json.dumps(block["input"], ensure_ascii=False)}})
         reason = data.get("stop_reason")
         finish = {"end_turn": "stop", "stop_sequence": "stop", "tool_use": "tool_calls", "max_tokens": "length"}.get(reason, reason)
-        if calls and reason != "tool_use":
+        if reason == "max_tokens" and (has_truncated_tool or calls):
+            calls = []
+        elif has_truncated_tool or (calls and reason != "tool_use"):
             raise ValueError("anthropic_incomplete_tool_call")
         message = {"content": "".join(text) or None}
         if calls:
@@ -171,7 +190,7 @@ class AnthropicMessagesModel(NativeProtocolModel):
     def _consume_event(self, state, event):
         kind = event["type"]
         if kind == "error":
-            raise ValueError("anthropic_stream_error")
+            raise self._stream_error(event)
         if kind == "message_start":
             state["usage"].update(event["message"].get("usage", {}))
         elif kind == "content_block_start":
@@ -213,7 +232,12 @@ class AnthropicMessagesModel(NativeProtocolModel):
             if index in state["arguments"]:
                 raw = state["arguments"][index].strip()
                 if raw:
-                    state["blocks"][index]["input"] = json.loads(raw)
+                    try:
+                        state["blocks"][index]["input"] = json.loads(raw)
+                    except json.JSONDecodeError:
+                        # Defer until message_delta confirms stop_reason; max_tokens
+                        # can legitimately cut off a long tool_use JSON mid-stream.
+                        state["blocks"][index]["_truncated_json"] = True
                 elif not isinstance(state["blocks"][index].get("input"), dict):
                     raise ValueError("anthropic_tool_input_missing")
         elif kind == "message_delta":

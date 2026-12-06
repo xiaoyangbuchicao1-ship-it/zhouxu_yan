@@ -169,9 +169,11 @@ function MoveToProjectAction({
 export function ConversationAnswer({
   message,
   card,
+  isLatest = false,
   onAnswerInputRequest,
   onNotice,
   uploading = false,
+  onQuickContinue,
   onRetry,
   onOpenSources,
   conciseProcess = false,
@@ -183,9 +185,11 @@ export function ConversationAnswer({
 }: {
   message: Message;
   card?: PendingTurn;
+  isLatest?: boolean;
   onAnswerInputRequest: (choice: unknown) => Promise<void>;
   onNotice: (message: string) => void;
   uploading?: boolean;
+  onQuickContinue?: () => void;
   onRetry?: () => void;
   onOpenSources: (sourceId?: string) => void;
   conciseProcess?: boolean;
@@ -199,6 +203,17 @@ export function ConversationAnswer({
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const visibleContent = visibleAnswerContent(message.content);
   const actions = visibleAnswerActions({ ...message, content: visibleContent }, card?.status);
+  const showBoundaryBanner = Boolean(isLatest && (message.status === "failed" || message.status === "paused"));
+  const bannerCopy = (
+    message.recovery?.message ||
+    (message.status === "paused"
+      ? "当前内容与工作区文件已保留。点击“继续”即可继续完成。"
+      : "当前模型暂时未能完成本次生成，请换一种模型尝试。")
+  ).replace(/可以继续处理。?$/, "点击“继续”即可继续完成。");
+  const suggestSwitchModel = bannerCopy.includes("换一种模型") || bannerCopy.includes("切换其他模型");
+  const showQuickContinueBtn = Boolean(
+    showBoundaryBanner && !suggestSwitchModel && message.recovery?.can_continue && onQuickContinue,
+  );
   useEffect(() => () => clearTimeout(timer.current), []);
 
   async function copy() {
@@ -244,21 +259,20 @@ export function ConversationAnswer({
         />
       )}
       {message.status === "pausing" && <div className="ws-run-status" role="status">正在保存当前进度，请稍候…</div>}
-      {message.status === "paused" && (
-        <div className="ws-run-status" role="status">{message.recovery?.message || "已暂停，已保留当前进度。"}</div>
-      )}
-      {message.status === "failed" && (
-        <div className="ws-run-status" role="status">{message.recovery?.message || "处理未完成，已保留已生成内容。"}</div>
-      )}
-      {(actions.answer || (actions.recovery && message.status !== "cancelled" && message.recovery?.can_retry)) && (
-        <div className="ws-answer-tools">
-          {actions.recovery && message.status !== "cancelled" && message.recovery?.can_retry && (
-            <div className="ws-answer-action-group" aria-label="恢复操作">
-              <button className="ws-secondary-button ws-button-compact" onClick={onRetry}>重新做</button>
-            </div>
+      {showBoundaryBanner && (
+        <div className="ws-continue-banner" role="status">
+          <span className="ws-continue-dot" aria-hidden="true" />
+          <p className="ws-continue-copy">{bannerCopy}</p>
+          {showQuickContinueBtn && (
+            <button type="button" className="ws-continue-btn" disabled={uploading} onClick={onQuickContinue}>
+              继续
+            </button>
           )}
-          {actions.answer && (
-            <div className="ws-answer-action-group ws-answer-action-group-secondary" aria-label="回答操作">
+        </div>
+      )}
+      {actions.answer && (
+        <div className="ws-answer-tools">
+          <div className="ws-answer-action-group ws-answer-action-group-secondary" aria-label="回答操作">
               <button className="ws-text-button" onClick={() => void copy()}>
                 {copied ? <Check size={15} /> : <Copy size={15} />}
                 {copied ? "已复制" : "复制回答"}
@@ -274,7 +288,6 @@ export function ConversationAnswer({
                 />
               )}
             </div>
-          )}
         </div>
       )}
     </article>

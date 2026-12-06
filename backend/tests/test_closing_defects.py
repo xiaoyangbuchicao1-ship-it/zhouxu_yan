@@ -389,6 +389,111 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await coordinator.shutdown()
 
+    def test_anthropic_truncated_tool_json_at_max_tokens_normalizes_to_length(self):
+        from backend.adapters.llm.anthropic import AnthropicMessagesModel
+        from backend.config.settings import load_settings
+
+        settings = load_settings()
+        model = AnthropicMessagesModel.__new__(AnthropicMessagesModel)
+        model.settings = settings
+        req = SimpleNamespace(input=SimpleNamespace(purpose="main"))
+        state = model._stream_state(req)
+        model._consume_event(state, {"type": "message_start", "message": {"usage": {"input_tokens": 100}}})
+        model._consume_event(state, {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "write", "input": {}}})
+        model._consume_event(state, {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"path":"paper.typ","content":"长文未闭合'}})
+        model._consume_event(state, {"type": "content_block_stop", "index": 0})
+        model._consume_event(state, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 16384}})
+        model._consume_event(state, {"type": "message_stop"})
+        data = model._stream_response(state)
+        message, finish, tokens = model._normalize_response(req, data)
+        self.assertEqual(finish, "length")
+        self.assertNotIn("tool_calls", message)
+        self.assertEqual(tokens, 16484)
+
+    async def test_anthropic_sse_api_error_after_preamble_raises_retryable_model_unavailable(self):
+        from backend.adapters.llm.anthropic import AnthropicMessagesModel
+        from backend.adapters.storage.memory_events import MemoryEventSink
+        from backend.contracts.schemas.core import PortError
+        from backend.tests.test_anthropic_gemini import EventStream, request_with, settings_for
+        from pydantic import SecretStr
+
+        events = [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 50}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "我先读取规范与原稿。"}},
+            {"type": "error", "error": {"type": "api_error", "message": "Upstream response stream failed"}},
+        ]
+        deltas = []
+
+        async def on_delta(chunk):
+            deltas.append(chunk)
+
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=EventStream(events))
+        )
+        async with AnthropicMessagesModel(settings_for("anthropic_messages"), SecretStr("k"), MemoryEventSink(), transport=transport) as model:
+            with self.assertRaises(PortError) as ctx:
+                await model.decide_stream(request_with(), on_delta)
+        self.assertEqual(ctx.exception.error.code, "model_unavailable")
+        self.assertTrue(ctx.exception.error.retryable)
+        self.assertIn("Upstream response stream failed", ctx.exception.detail.get("upstream_message", ""))
+
+    async def test_openai_responses_stream_error_raises_retryable_model_unavailable_with_detail(self):
+        from backend.adapters.llm.protocols import OpenAIResponsesModel
+        from backend.adapters.storage.memory_events import MemoryEventSink
+        from backend.contracts.schemas.core import PortError
+        from backend.tests.test_responses import request as resp_request, settings as resp_settings, sse
+        from pydantic import SecretStr
+
+        body = sse({"type": "response.failed", "response": {"status": "failed", "error": {"code": "server_error", "message": "Upstream stream dropped"}}})
+        transport = httpx.MockTransport(lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body))
+
+        async def on_delta(_chunk):
+            pass
+
+        async with OpenAIResponsesModel(resp_settings(), SecretStr("k"), MemoryEventSink(), transport=transport) as model:
+            with self.assertRaises(PortError) as ctx:
+                await model.decide_stream(resp_request(), on_delta)
+        self.assertEqual(ctx.exception.error.code, "model_unavailable")
+        self.assertTrue(ctx.exception.error.retryable)
+        self.assertIn("Upstream stream dropped", ctx.exception.detail.get("upstream_message", ""))
+
+    def test_round_limit_message_and_context_records_summary_without_answer(self):
+        from backend.domains.agent.recovery import recovery_for_state
+        from backend.domains.workspace.conversations import WorkspaceService
+
+        rec = recovery_for_state(status="failed", error_code="round_limit", execution_state={"has_checkpoint": True})
+        self.assertEqual(
+            rec.message,
+            "已达到单轮步数上限，为节省额度已自动停下；当前内容与工作区文件已保留。点击“继续”即可继续完成。",
+        )
+        self.assertTrue(rec.can_continue)
+
+        db = Database("sqlite:///:memory:")
+        db.initialize()
+        now = datetime.now(timezone.utc)
+        try:
+            with db.session() as session:
+                session.add(AccountModel(id="u1", email="u1@example.test", password_hash="x", role="user", status="active", created_at=now, updated_at=now))
+                session.commit()
+            ws = WorkspaceService(db)
+            conv = ws.create(account_id="u1", title="测试", mode="work")
+            ws.record_run(
+                account_id="u1",
+                conversation_id=conv.id,
+                run_id="r1",
+                question="写论文",
+                status="failed",
+                error_code="round_limit",
+                progress={"stages": [{"stage": "paper_searching", "label": "检索论文", "detail": "命中 6 条"}]},
+            )
+            records = ws.context_records(account_id="u1", conversation_id=conv.id, exclude_run_id="r2")
+            assistant_notes = [r for r in records if r.source == "history"]
+            self.assertEqual(len(assistant_notes), 1)
+            self.assertIn("检索论文", assistant_notes[0].body.get("text", ""))
+        finally:
+            db.dispose()
+
 
 class StaticContractTests(unittest.TestCase):
     def test_skill_registry_keeps_three_library_preflight(self):

@@ -26,7 +26,7 @@ class RuntimeSettings(BaseModel):
     work_max_rounds: int = Field(default=80, ge=1)
     max_retries: int = Field(ge=0)
     # Automatic retries of one failed model call (per round); reset after a success.
-    model_retries: int = Field(default=2, ge=0)
+    model_retries: int = Field(default=5, ge=0)
     model_retry_backoff_seconds: float = Field(default=2.0, ge=0)
     run_timeout_seconds: float = Field(gt=0)
     work_run_timeout_seconds: float = Field(default=1800.0, gt=0)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 from time import perf_counter
 
@@ -17,11 +18,16 @@ from backend.adapters.llm.deepseek import (
     DeepSeekModel,
     _async_error_body,
     _sync_error_body,
+    _upstream_message,
+    is_quota_or_balance_error,
     upstream_status_error,
 )
 from backend.adapters.llm.deepseek_codec import infer_run_mode
 from backend.adapters.llm.endpoint_policy import EndpointPolicyError
 from backend.adapters.llm.public_text import PublicText
+
+
+logger = logging.getLogger(__name__)
 
 
 def transport_reason(exc: BaseException) -> str:
@@ -196,6 +202,15 @@ class NativeProtocolModel(DeepSeekModel):
             raise PortError(self.settings.error(error_code)) from None
         except PortError as exc:
             error_code, upstream = exc.error.code, exc.detail.get("upstream_message")
+            if upstream:
+                logger.warning(
+                    "model_stream_error model=%s protocol=%s code=%s shown=%s detail=%s",
+                    self.settings.model.name,
+                    self.settings.model.protocol,
+                    error_code,
+                    False,
+                    upstream,
+                )
             raise
         except httpx.RequestError as exc:
             error_code, upstream = "model_unavailable", transport_reason(exc)
@@ -269,16 +284,33 @@ class NativeProtocolModel(DeepSeekModel):
             raise PortError(self.settings.error(error_code)) from None
         except PortError as exc:
             error_code, upstream = exc.error.code, exc.detail.get("upstream_message")
+            if upstream:
+                logger.warning(
+                    "model_stream_error model=%s protocol=%s code=%s shown=%s detail=%s",
+                    self.settings.model.name,
+                    self.settings.model.protocol,
+                    error_code,
+                    bool(shown),
+                    upstream,
+                )
             raise
         except (httpx.RequestError, ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
             error_code = "model_unavailable" if isinstance(exc, httpx.RequestError) else "model_invalid_response"
+            upstream = transport_reason(exc)
+            logger.warning(
+                "model_stream_error model=%s protocol=%s code=%s shown=%s detail=%s",
+                self.settings.model.name,
+                self.settings.model.protocol,
+                error_code,
+                bool(shown),
+                upstream,
+            )
             if shown:
                 tail = public.push("", final=True)
                 if tail:
                     await on_delta(tail)
                 return DecisionProposal(kind="answer", answer=public.render("".join(shown)),
                                         incomplete=True, finish_reason=error_code)
-            upstream = transport_reason(exc)
             raise PortError(self.settings.error(error_code, retryable=True), {"upstream_message": upstream}) from exc
         finally:
             self._event(request, status, began, tokens, http_status, error_code, first_frame_ms, upstream)
@@ -368,6 +400,21 @@ class OpenAIResponsesModel(NativeProtocolModel):
         return [deepcopy(item) for item in data["output"]
                 if item.get("type") in {"reasoning", "function_call", "message"}]
 
+    def _response_error(self, payload: dict) -> PortError:
+        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+        if not err and isinstance(payload.get("response"), dict):
+            nested = payload["response"].get("error")
+            err = nested if isinstance(nested, dict) else {}
+        raw = json.dumps({"error": err} if err else payload, ensure_ascii=False)
+        err_code = str(err.get("code") or err.get("type") or "").lower()
+        detail = _upstream_message(raw) or raw[:240]
+        info = {"upstream_message": f"responses_stream_error({err_code or 'unknown'}): {detail}"[:300]}
+        if is_quota_or_balance_error(429, raw):
+            return PortError(self.settings.error("model_quota_exhausted"), info)
+        if err_code in {"server_error", "rate_limit_exceeded", "overloaded", "api_error", "timeout", "upstream_error"} or "stream" in detail.lower() or "upstream" in detail.lower():
+            return PortError(self.settings.error("model_unavailable", retryable=True), info)
+        return PortError(self.settings.error("model_invalid_response", retryable=True), info)
+
     def _normalize_response(self, request, data):
         text, calls = [], []
         for item in data["output"]:
@@ -385,7 +432,7 @@ class OpenAIResponsesModel(NativeProtocolModel):
         elif completion == "incomplete":
             finish = "length" if (data.get("incomplete_details") or {}).get("reason") == "max_output_tokens" else "incomplete"
         elif completion in {"failed", "cancelled"}:
-            raise PortError(self.settings.error("model_invalid_response"))
+            raise self._response_error(data)
         else:
             raise ValueError("missing_response_completion")
         return {"content": "".join(text) or None, "tool_calls": calls}, finish, (data.get("usage") or {}).get("total_tokens")
@@ -396,7 +443,7 @@ class OpenAIResponsesModel(NativeProtocolModel):
     def _consume_event(self, state, event):
         kind = event["type"]
         if kind in {"error", "response.failed"}:
-            raise PortError(self.settings.error("model_invalid_response"))
+            raise self._response_error(event)
         if kind == "response.output_item.added":
             state["items"][event["output_index"]] = deepcopy(event["item"])
         elif kind == "response.output_text.delta":

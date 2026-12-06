@@ -104,10 +104,13 @@ CONTEXT_RECOVERY_CODES = frozenset(
 )
 
 
-# Model-side failures were already retried automatically; say so and what to do next.
+# Boundary and model-side stop messages: calm, explicit, and aligned with new-turn continuation or model switch.
 MODEL_FAILURE_MESSAGES = {
-    "model_unavailable": "模型服务响应超时或暂时不可用，已自动重试，进度已保留，可以继续处理。",
-    "model_invalid_response": "模型返回的内容不完整，已自动重试，进度已保留，可以继续处理。",
+    "round_limit": "已达到单轮步数上限，为节省额度已自动停下；当前内容与工作区文件已保留。点击“继续”即可继续完成。",
+    "deliverable_missing": "本轮准备与核验已完成，尚未生成最终文件；当前内容与工作区文件已保留。点击“继续”即可继续完成。",
+    "model_output_incomplete": "单次生成内容过长已自动停下，当前进度与工作区文件已保留。请换一种模型继续尝试。",
+    "model_unavailable": "模型服务响应超时或暂时不可用，已自动重试，当前进度已保留。请换一种模型继续尝试。",
+    "model_invalid_response": "模型返回的内容不完整，已自动重试，当前进度已保留。请换一种模型继续尝试。",
 }
 
 

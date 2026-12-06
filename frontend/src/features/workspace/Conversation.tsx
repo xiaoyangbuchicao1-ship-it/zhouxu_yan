@@ -272,7 +272,7 @@ export default function Conversation({
               </motion.div>
             ) : (
               <motion.div key="thread" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-                {messages.map((message) => (
+                {messages.map((message, index) => (
                   <Fragment key={message.run_id ? `${message.run_id}:${message.role}` : message.id}>
                     {modelSwitches.has(message.id) && <ModelSwitchDivider event={modelSwitches.get(message.id)!} />}
                     {message.role === "assistant" && (message.context_compaction_count ?? 0) > 0 && <ContextCompactionDivider />}
@@ -280,8 +280,8 @@ export default function Conversation({
                       <article className="ws-question" key={message.run_id ? `${message.run_id}:user` : message.id}>
                         <div>{message.content}</div>
                         <MaterialCards materials={message.materials} />
-                        {message.updates?.map((text, index) => (
-                          <div className="ws-user-update" key={index}><small>补充要求</small><p>{text}</p></div>
+                        {message.updates?.map((text, updateIndex) => (
+                          <div className="ws-user-update" key={updateIndex}><small>补充要求</small><p>{text}</p></div>
                         ))}
                       </article>
                     ) : (
@@ -289,9 +289,11 @@ export default function Conversation({
                         key={message.run_id ? `${message.run_id}:assistant` : message.id}
                         message={message}
                         card={cardsByRun.get(message.run_id)}
+                        isLatest={index === messages.length - 1}
                         onAnswerInputRequest={(choice) => ws.answerInputRequest(choice, message.run_id || undefined)}
                         onNotice={ws.setNotice}
                         uploading={uploading}
+                        onQuickContinue={() => void ws.send("继续")}
                         onRetry={() => void ws.retryTurn(message.run_id || undefined)}
                         onOpenSources={(sourceId) => openSources(message.run_id ?? undefined, sourceId)}
                         conciseProcess={conciseProcess}

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import traceback
 from time import perf_counter
 from uuid import uuid4
 
@@ -12,19 +11,11 @@ from backend.adapters.search.sources import merge_source_refs, source_refs_from_
 from backend.adapters.storage import metrics_proxy as telemetry
 from backend.config.settings import Settings
 from backend.contracts.events.runtime import RunEvent
-from backend.contracts.events.streaming import StreamEvent, visible_text
+from backend.contracts.events.streaming import StreamEvent
 from backend.contracts.harness.execution import ExecutionState
 from backend.contracts.modules.loop import (
-    ActionRequest,
-    ActionResult,
-    PerceptionInput,
-    ReasoningInput,
-    ReflectionInput,
-    RunInput,
-    RunResult,
-    ToolSpec,
-    mode_tool_specs,
-    resolve_tool_spec_for_mode,
+    ActionResult, PerceptionInput, ReasoningInput, ReflectionInput, RunInput, RunResult, ToolSpec,
+    mode_tool_specs, resolve_tool_spec_for_mode,
 )
 from backend.contracts.modules.memory import MemoryInput, MemoryRecord, TaskState, TaskStep
 from backend.contracts.ports import EventSink, ModelContinuationPort, Module, StreamSink
@@ -32,21 +23,10 @@ from backend.contracts.schemas.core import Error, ModuleRequest, ModuleResponse,
 from backend.domains.agent.context_recovery import compaction_succeeded
 from backend.domains.agent.control import RunControl, StopRequested
 from backend.domains.agent.helpers import (
-    EXTERNAL_RESEARCH_TOOLS,
-    Halt,
-    REQUEST_WORK_MODE_TOOL,
-    apply_memory_view,
-    build_execution_state,
-    build_loop_candidates,
-    make_not_executed_result,
-    merge_active_skill_receipt,
-    mode_upgrade_request_spec,
-    rebuild_active_skills,
-    recover_pending_writes,
-    resolve_module_timeout,
-    restore_loop_guard,
-    should_converge_to_writing,
-    step_title,
+    EXTERNAL_RESEARCH_TOOLS, Halt, REQUEST_WORK_MODE_TOOL, apply_memory_view, build_execution_state,
+    build_loop_candidates, make_not_executed_result, merge_active_skill_receipt, mode_upgrade_request_spec,
+    rebuild_active_skills, recover_pending_writes, resolve_module_timeout, restore_loop_guard,
+    should_converge_to_writing, step_title,
 )
 from backend.domains.agent.policies.delivery_gate import delivery_tool_gaps, missing_paper_artifacts
 from backend.domains.agent.policies.loop_guard import LoopGuard
@@ -407,12 +387,19 @@ class Harness:
 
                 is_final_round = finalizing or (round_index > 0 and round_index == active_max_rounds - 1)
                 projector.emit("model_processing" if display_round == 1 else "synthesizing", "理解问题并规划步骤" if display_round == 1 else "分析已查依据并推进交付", round_no=display_round)
-                proposal = await invoke(
-                    "reasoning",
-                    ReasoningInput(perceived=perceived, tools=available_tools, delivered_prefix=delivered_prefix(), purpose="finalization" if is_final_round else "main"),
-                    context={"mode": value.mode},
-                    emit_progress=False,
-                )
+                try:
+                    proposal = await invoke(
+                        "reasoning",
+                        ReasoningInput(perceived=perceived, tools=available_tools, delivered_prefix=delivered_prefix(), purpose="finalization" if is_final_round else "main"),
+                        context={"mode": value.mode},
+                        emit_progress=False,
+                    )
+                except Halt as exc:
+                    if exc.error.code == "model_output_incomplete" and length_recoveries < 2 and not finalizing:
+                        length_recoveries += 1
+                        await remember("reflection", {"incomplete_reason": "length"}, "单次输出或写入工具参数超长被截断，请分章节小块调用 write(..., append=true) 逐节写入后再编译。", retention="run")
+                        continue
+                    raise
                 if proposal.answer:
                     last_answer = delivered_prefix() + proposal.answer
                 if proposal.incomplete:

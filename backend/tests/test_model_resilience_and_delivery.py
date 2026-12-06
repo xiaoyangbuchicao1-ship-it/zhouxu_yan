@@ -23,7 +23,7 @@ class SettingsDefaultsTests(unittest.TestCase):
     def test_timeout_and_retry_defaults(self):
         settings = load_settings()
         self.assertEqual(settings.model.timeout_seconds, 120.0)
-        self.assertEqual(settings.runtime.model_retries, 2)
+        self.assertEqual(settings.runtime.model_retries, 5)
         self.assertGreaterEqual(settings.runtime.model_retry_backoff_seconds, 0)
 
 
@@ -102,26 +102,26 @@ class ModelRetryBudgetTests(unittest.IsolatedAsyncioTestCase):
     def _answer():
         return DecisionProposal(kind="answer", answer="完成。", complete=True)
 
-    async def test_two_retries_then_success(self):
-        model, result = await self._run(lambda s: [self._unavailable(s), self._unavailable(s), self._answer()])
+    async def test_five_retries_then_success(self):
+        model, result = await self._run(lambda s: [*([self._unavailable(s)] * 5), self._answer()])
         self.assertEqual(result.status, "succeeded", result.error)
-        self.assertEqual(model.calls, 3)
+        self.assertEqual(model.calls, 6)
 
-    async def test_third_failure_stops_with_model_unavailable(self):
-        model, result = await self._run(lambda s: [self._unavailable(s)] * 3)
+    async def test_sixth_failure_stops_with_model_unavailable(self):
+        model, result = await self._run(lambda s: [self._unavailable(s)] * 6)
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.error.code, "model_unavailable")
-        self.assertEqual(model.calls, 3)
+        self.assertEqual(model.calls, 6)
 
     async def test_budget_resets_every_round(self):
-        # Round 1 burns both retries, round 2 gets a fresh budget of two.
+        # Round 1 burns all 5 retries, round 2 gets a fresh budget of 5.
         script = lambda s: [
-            self._unavailable(s), self._unavailable(s), self._tool_call(),
-            self._unavailable(s), self._unavailable(s), self._answer(),
+            *([self._unavailable(s)] * 5), self._tool_call(),
+            *([self._unavailable(s)] * 5), self._answer(),
         ]
         model, result = await self._run(script)
         self.assertEqual(result.status, "succeeded", result.error)
-        self.assertEqual(model.calls, 6)
+        self.assertEqual(model.calls, 12)
 
     async def test_rejection_is_not_retried(self):
         model, result = await self._run(lambda s: [PortError(s.error("model_rejected")), self._answer()])

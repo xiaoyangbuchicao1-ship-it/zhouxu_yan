@@ -309,6 +309,17 @@ class WorkspaceService:
             records.append(MemoryRecord(record_id=f"history:{run.run_id}:user", session_id=conversation_id, run_id=run.run_id, source="user", retention="session", body={"text": run.question, **extras}, created_at=run.created_at.replace(tzinfo=timezone.utc)))
             if run.answer or run.partial_output:
                 records.append(MemoryRecord(record_id=f"history:{run.run_id}:assistant", session_id=conversation_id, run_id=run.run_id, source="history", retention="session", body={"text": run.answer or run.partial_output, "status": run.status, "notice": "历史回答，不是本轮已核验的证据。"}, created_at=(run.completed_at or run.created_at).replace(tzinfo=timezone.utc)))
+            elif run.status in {"failed", "paused"}:
+                items = progress.get("activity") or progress.get("stages") or []
+                steps = [
+                    f"{i.get('label', '')}{('（' + str(i['detail']) + '）') if i.get('detail') else ''}"
+                    for i in items
+                    if isinstance(i, dict) and i.get("label")
+                ]
+                unique_steps = list(dict.fromkeys(steps))[-12:]
+                if unique_steps:
+                    summary = f"上一轮因 {run.error_code or run.status} 停下且尚未输出正文，已完成步骤：{'；'.join(unique_steps)}。请先检查工作区已有文件，再直接推进未完成工作。"
+                    records.append(MemoryRecord(record_id=f"history:{run.run_id}:assistant", session_id=conversation_id, run_id=run.run_id, source="history", retention="session", body={"text": summary, "status": run.status, "notice": "上一轮中断前的步骤线索，非已交付正文。"}, created_at=(run.completed_at or run.created_at).replace(tzinfo=timezone.utc)))
         return records
 
     def record_run(

@@ -2,7 +2,7 @@
 max_rounds = 50
 work_max_rounds = 80
 max_retries = 1
-model_retries = 2
+model_retries = 5
 model_retry_backoff_seconds = 2.0
 run_timeout_seconds = 600.0
 work_run_timeout_seconds = 3600.0

@@ -53,10 +53,10 @@
 - **THEN** 适配器仅移除该消息中的思考块、保留 `tool_use` 与正文后发送，避免上游以 "thinking block is bound to a different conversation" 拒绝；前缀一致时原样保留签名思考块。前缀指纹随续接状态持久化，不进入公开正文。
 
 ### Requirement C11: 模型调用超时与逐轮自动重试
-- **WHEN** 向模型发起一次调用，上游在 120 秒内（`model.timeout_seconds = 120`，指两次数据之间的读取间隔，不是总时长）没有返回任何数据，或返回 429 / 5xx / 网络错误（均为可重试错误）
-- **THEN** 内核在当前轮内自动重试，最多 2 次（`runtime.model_retries = 2`），两次之间退避 `runtime.model_retry_backoff_seconds`（默认 2 秒）；任一次调用成功后重试计数清零，下一轮重新拥有完整的 2 次；该计数与"交付文件缺失重试"（`runtime.max_retries`）互相独立。
-- **WHEN** 2 次自动重试仍失败
-- **THEN** Run 进入 `failed` 并保留检查点，用户可见提示写明原因类别与已重试，如"模型服务响应超时或暂时不可用，已自动重试，进度已保留，可以继续处理。"；上游明确拒绝（`model_rejected`，HTTP 4xx）不自动重试。
+- **WHEN** 向模型发起一次调用，上游在 120 秒内（`model.timeout_seconds = 120`，指两次数据之间的读取间隔，不是总时长）没有返回任何数据，或返回 429 / 5xx / 网络错误 / 流内上游服务端错误（均为可重试错误）
+- **THEN** 内核在当前轮内自动重试，最多 5 次（`runtime.model_retries = 5`），两次之间退避 `runtime.model_retry_backoff_seconds`（默认 2 秒）；任一次调用成功后重试计数清零，下一轮重新拥有完整的 5 次；该计数与"交付文件缺失重试"（`runtime.max_retries`）互相独立。
+- **WHEN** 5 次自动重试仍失败
+- **THEN** Run 进入 `failed` 并保留检查点，用户可见提示写明原因类别与已重试，如"模型服务响应超时或暂时不可用，已自动重试，当前进度已保留。请换一种模型继续尝试。"；上游明确拒绝（`model_rejected`，HTTP 4xx）不自动重试。
 
 ### Requirement C12: 论文信息卡检索的 `topics` 仅为可选收窄
 - **WHEN** `information_card_search` 带 `topics` 过滤而命中 0 条
@@ -101,3 +101,11 @@
 - **THEN** 清除 `payload.facts.user_answers` 中遗留的临时 `steer:*` 键（保留结构化追问或模式确认答复）；当未传入显式 `guidance` 时自动注入要求从断点推进未完成步骤并禁止复述上轮停下说明的 `continuation_guidance`；`resume_visible_output` 仅以只读防重提示写入记录，不得压入 `delivered_stages` 强行前置拼接到新回答开头。
 - **WHEN** `work` 模式运行触发 `delivery_tool_gaps` 或 `missing_paper_artifacts` 门禁检查
 - **THEN** 至少允许 2 次内部重纠提醒并明确禁止请求用户回复“继续”或停下二次确认，促成真实文件写入与编译交付。
+
+### Requirement C19: Claude 工具调用超长截断恢复、上游断流归类与边界续轮衔接
+- **WHEN** `anthropic_messages` 协议流式输出 `tool_use` 参数 JSON 时因 `stop_reason == "max_tokens"` 截断
+- **THEN** 适配器在 `content_block_stop` 不提前抛出 `model_invalid_response`，而是待 `message_delta` 确认 `max_tokens` 后作为 `length` 截断交由内核触发分章续写提醒（`write(..., append=true)`），避免盲目原样重试浪费额度。
+- **WHEN** `anthropic_messages` 或 `openai_responses` 协议在 HTTP 200 SSE 流或响应体中收到 `error` / `response.failed` 事件（如中转站上游断流 `{"type":"api_error","message":"Upstream response stream failed"}`、`overloaded_error`、`server_error` 或 `rate_limit_error`）
+- **THEN** 适配器保留脱敏后的原始错误载荷写入日志与事件诊断，将上游服务端断流/过载/限流错误归类为可重试的 `model_unavailable`（余额/配额不足归类为 `model_quota_exhausted`），且即便此前已流式输出前置文本也抛出可重试 `PortError` 交由内核自动重试，不得误归类为不可重试错误或 0 次重试直接失败。
+- **WHEN** Run 因 `round_limit`、`timeout`、`deliverable_missing`、`model_invalid_response`、`model_unavailable` 或 `model_output_incomplete` 停止且无可见正文输出
+- **THEN** `recovery_for_state` 提供清晰非故障感文案（`round_limit` 为“已达到单轮步数上限，为节省额度已自动停下；当前内容与工作区文件已保留。点击“继续”即可继续完成。”），且 `WorkspaceService.context_records` 将已完成步骤线索摘要带入下一轮历史，确保新一轮“继续”对话不重复空转。

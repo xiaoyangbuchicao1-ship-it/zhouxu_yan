@@ -84,8 +84,9 @@ export function useWorkspaceActions(deps: ActionDeps) {
     }));
   }
 
-  async function send() {
-    const question = draft.trim();
+  async function send(overrideQuestion?: string) {
+    const isOverride = typeof overrideQuestion === "string";
+    const question = (isOverride ? overrideQuestion : draft).trim();
     const selectedMode = thinkingMode;
     const selectedProfileId = modelProfileId.trim() || modelCatalogData?.default_profile_id || undefined;
     const selectionEventId = modelSwitchEvents[id || "new"]?.id;
@@ -98,7 +99,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
     setNotice("");
     try {
       const conversationId = await ensureConversation(conversationTitleText(question));
-      const sent = [...draftMaterials];
+      const sent = isOverride ? [] : [...draftMaterials];
       let run: RunEnvelope;
       if (turn?.state === "waiting" && turn.runId && turn.inputRequest) {
         run = (await api.resume(turn.runId, conversationId, turn.inputRequest.requestId, question, sent.map((m) => m.id))).run;
@@ -119,7 +120,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
           return next;
         });
       }
-      consumeDraft(conversationId, question, sent);
+      if (!isOverride) consumeDraft(conversationId, question, sent);
       await applyRun(conversationId, run, sent);
       observe(conversationId, run.run_id);
       if (id) void nameConversation(conversationId, detailFirstQuestion || turn?.question || question).catch(report);

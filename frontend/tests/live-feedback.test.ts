@@ -117,8 +117,11 @@ test("取消继续处理与会话内排队调度，发送按钮运行中原地�
   const answer = read("features/workspace/ConversationAnswer.tsx");
   assert.ok(!answer.includes("onContinue"));
   assert.ok(!answer.includes(">继续处理<"));
+  assert.ok(!answer.includes(">重新做<"));
   assert.ok(!answer.includes("ws-run-status-cancelled"));
-  assert.ok(answer.includes('message.status !== "cancelled"'));
+  assert.ok(answer.includes("ws-continue-banner"));
+  assert.ok(answer.includes("isLatest"));
+  assert.ok(answer.includes("onQuickContinue"));
   const composer = read("features/workspace/ConversationComposer.tsx");
   assert.ok(!composer.includes("补充继续要求"));
   assert.ok(!composer.includes("steerQueued"));
