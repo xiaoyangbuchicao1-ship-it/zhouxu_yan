@@ -1,10 +1,10 @@
-舟序（Zhouxu）另一台电脑部署执行清单（目标端口：4173）
+舟序（Zhouxu）另一台电脑部署执行清单（目录：E:\真正的舟序 | 端口：4173）
 ================================================================
 
 一、 拷贝给另一台电脑的 2 个离线文件
 ----------------------------------------------------------------
 本机已完成源码推送（origin/main）、阿里云 ACR 镜像构建（:latest）及双库/资产导出，
-只需将本机 handoff\ 下的以下 2 个文件离线拷贝到另一台电脑（下例假设放在 D:\handoff\）：
+只需将本机 handoff\ 下的以下 2 个文件离线拷贝到另一台电脑（下例假设放在 E:\handoff\）：
 
 1. zhouxu-assets.zip（9.83 GB）
    包含：models/、data/research/、data/cases/、opensearch/{corpus,import,vector_db_data}/、
@@ -20,10 +20,10 @@
 二、 另一台电脑前提条件
 ----------------------------------------------------------------
 只需安装好 Docker Desktop 与 Git（无需本地安装 Python / Node / Typst）；
-建议为 Docker Desktop 分配至少 8 GB（推荐 12~16 GB）内存，磁盘预留 15 GB+ 空间。
+建议为 Docker Desktop 分配至少 8 GB（推荐 12~16 GB）内存，E 盘预留 15 GB+ 空间。
 
 
-三、 另一台电脑执行顺序（PowerShell 逐段复制执行，下例按项目目录 D:\zhouxu 示例）
+三、 另一台电脑执行顺序（PowerShell 逐段复制执行，根目录：E:\真正的舟序）
 ----------------------------------------------------------------
 
 1. 清理旧舟序容器、旧镜像与旧数据卷（只按名称删舟序自身，不影响同机其他容器）
@@ -32,26 +32,26 @@
    docker volume rm -f zhouxu_zhouxu_db zhouxu_runtime-state
 
 
-2. 拉取新版源码（若与旧目录冲突，全部强制以新版为准）
-   - 如果是新目录克隆：
-     git clone https://github.com/xiaoyangbuchicao1-ship-it/zhouxu_yan.git D:\zhouxu
-     cd D:\zhouxu
+2. 拉取新版源码到 E:\真正的舟序（若已有旧目录冲突，全部强制以新版为准）
+   - 如果是全新目录克隆：
+     git clone https://github.com/xiaoyangbuchicao1-ship-it/zhouxu_yan.git "E:\真正的舟序"
+     cd "E:\真正的舟序"
 
-   - 如果那台电脑已有旧版舟序目录（强制覆盖成新版）：
-     cd D:\你的旧舟序目录
+   - 如果 E:\真正的舟序 已有旧版代码目录（强制覆盖成新版）：
+     cd "E:\真正的舟序"
      git fetch origin
      git reset --hard origin/main
 
 
 3. 解压两个 ZIP 包（注意：不要使用 PowerShell 的 Expand-Archive，9.83 GB 会超过其 2 GB 上限）
-   tar -xf D:\handoff\zhouxu-assets.zip -C .
-   New-Item -ItemType Directory -Path D:\zhouxu-migration -Force | Out-Null
-   tar -xf D:\handoff\zhouxu-migration.zip -C D:\zhouxu-migration
+   tar -xf "E:\handoff\zhouxu-assets.zip" -C .
+   New-Item -ItemType Directory -Path "E:\zhouxu-migration" -Force | Out-Null
+   tar -xf "E:\handoff\zhouxu-migration.zip" -C "E:\zhouxu-migration"
 
 
 4. 导入 .env 并改为阿里云 ACR 镜像地址与 4173 端口
-   Copy-Item D:\zhouxu-migration\zhouxu-migration-20261206-130217\.env deploy\app\.env -Force
-   notepad deploy\app\.env
+   Copy-Item "E:\zhouxu-migration\zhouxu-migration-20261206-130217\.env" "deploy\app\.env" -Force
+   notepad "deploy\app\.env"
 
    打开 deploy\app\.env 后，修改以下 3 行（其余模型 Key、密码、ZHOUXU_MAX_CONCURRENT_RUNS=24 保持不变）：
    ZHOUXU_API_IMAGE=crpi-6luv6c9qzuzvokm2.cn-shanghai.personal.cr.aliyuncs.com/zhouxu_yan/zhouxu-api:latest
@@ -62,7 +62,7 @@
 5. 登录阿里云 ACR、拉取新版镜像、恢复双库并一键上线
    docker login crpi-6luv6c9qzuzvokm2.cn-shanghai.personal.cr.aliyuncs.com
    docker compose --env-file deploy\app\.env -f deploy\app\compose.yaml pull
-   .\start\windows\backup-restore.cmd -Source "D:\zhouxu-migration\zhouxu-migration-20261206-130217" -Force
+   .\start\windows\backup-restore.cmd -Source "E:\zhouxu-migration\zhouxu-migration-20261206-130217" -Force
 
 
 6. 核验上线结果（端口 4173）
