@@ -198,10 +198,6 @@
   margin: 0;
 }
 
-.ws-run-status-cancelled {
-  color: #7e8a99;
-}
-
 .ws-run-status-waiting {
   display: block;
   color: #adbac9;
@@ -266,80 +262,6 @@
 
 .ws-run-status .ws-text-button {
   margin: 0;
-}
-
-.ws-queued-message {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-  margin: 0 10px 9px;
-  padding: 9px 10px 9px 12px;
-  border-top: 1px solid #2f3a48;
-  border-bottom: 1px solid #2f3a48;
-  color: #acb9c9;
-}
-
-.ws-queued-mark {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--zx-accent);
-  box-shadow: 0 0 0 3px #8ba9c81c;
-}
-
-.ws-queued-copy {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ws-queued-label {
-  flex: none;
-  color: #8295aa;
-  font-size: 12px;
-  letter-spacing: 0.04em;
-}
-
-.ws-queued-text {
-  min-width: 0;
-  overflow: hidden;
-  color: #c8d3e0;
-  font-size: 14px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ws-queued-meta {
-  flex: none;
-  color: #7d8b9b;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.ws-queued-guide {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 4px 3px 4px 8px;
-  border-radius: 6px;
-  color: #b9d1e9;
-  font-size: 13px;
-  transition: color 160ms var(--ws-ease), background-color 160ms var(--ws-ease), transform 160ms var(--ws-ease);
-}
-
-.ws-queued-guide:hover {
-  background: #283747;
-  color: #e4f0fc;
-}
-
-.ws-queued-guide:active {
-  transform: scale(0.97);
 }
 
 .is-empty .ws-reader {

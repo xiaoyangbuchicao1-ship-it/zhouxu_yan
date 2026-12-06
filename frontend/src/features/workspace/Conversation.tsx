@@ -119,14 +119,14 @@ export default function Conversation({
   });
   const persistedRuns = new Set(detail?.messages.map((m) => m.run_id));
   for (const card of ws.visibleRuns) {
-    if (card.status !== "queued" && !persistedRuns.has(card.runId)) {
+    if (!persistedRuns.has(card.runId)) {
       messages.push(cardMessage(card, "user"), cardMessage(card, "assistant"));
     }
   }
   const modelSwitches = effectiveModelSwitches(messages, id || "new");
 
   const turn = ws.turn?.conversationId === id ? ws.turn : null;
-  const receiving = turn?.status === "running";
+  const receiving = Boolean(turn && (turn.state === "receiving" || turn.state === "pausing"));
   const empty = !detail?.messages.length && !turn;
   const uploading = ws.uploadBusy;
   const projectList = ws.projects.data?.projects || [];
@@ -320,7 +320,6 @@ export default function Conversation({
         atEnd={atEnd}
         input={input}
         fileInput={fileInput}
-        turn={turn}
         receiving={receiving}
         commands={commands}
         activeSkill={activeSkill}

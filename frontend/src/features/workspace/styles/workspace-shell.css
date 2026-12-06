@@ -467,22 +467,6 @@
   .ws-composer {
     padding: 16px 13px 11px;
   }
-  .ws-queued-message {
-    margin-left: 0;
-    margin-right: 0;
-    padding-left: 8px;
-  }
-  .ws-queued-copy {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: 2px 7px;
-  }
-  .ws-queued-meta {
-    grid-column: 2;
-  }
-  .ws-queued-guide {
-    padding-right: 0;
-  }
   .ws-composer textarea {
     min-height: 72px;
   }

@@ -27,7 +27,6 @@ interface ActionDeps {
   modelSwitchEvents: Record<string, ModelSwitchEvent>;
   setModelSwitchEvents: Dispatch<SetStateAction<Record<string, ModelSwitchEvent>>>;
   turn: PendingTurn | null;
-  currentCards: PendingTurn[];
   cards: Record<string, PendingTurn>;
   setCards: Dispatch<SetStateAction<Record<string, PendingTurn>>>;
   uploads: Upload[];
@@ -37,8 +36,6 @@ interface ActionDeps {
   setDrafts: Dispatch<SetStateAction<Record<string, string>>>;
   setAttachments: Dispatch<SetStateAction<Record<string, Material[]>>>;
   setNotice: Dispatch<SetStateAction<string>>;
-  setSuppressedRunIds: Dispatch<SetStateAction<string[]>>;
-  suppressedRunsKey: string;
   taskFacts: TaskContextFacts;
   detailFirstQuestion: string | undefined;
   controllers: MutableRefObject<Record<string, AbortController>>;
@@ -56,9 +53,9 @@ interface ActionDeps {
 export function useWorkspaceActions(deps: ActionDeps) {
   const {
     id, api, client, scope, lifetime, draft, draftMaterials, thinkingMode, modelProfileId,
-    modelCatalogData, modelSwitchEvents, setModelSwitchEvents, turn, currentCards, cards,
+    modelCatalogData, modelSwitchEvents, setModelSwitchEvents, turn, cards,
     setCards, uploads, setUploads, preparing, setPreparing, setDrafts, setAttachments,
-    setNotice, setSuppressedRunIds, suppressedRunsKey, taskFacts, detailFirstQuestion,
+    setNotice, taskFacts, detailFirstQuestion,
     controllers, sequences, submitLock, ensureConversation, applyRun, observe,
     nameConversation, refresh, act, report,
   } = deps;
@@ -87,12 +84,12 @@ export function useWorkspaceActions(deps: ActionDeps) {
     }));
   }
 
-  async function send(mode: "queue" | "steer" = "queue") {
+  async function send() {
     const question = draft.trim();
     const selectedMode = thinkingMode;
     const selectedProfileId = modelProfileId.trim() || modelCatalogData?.default_profile_id || undefined;
     const selectionEventId = modelSwitchEvents[id || "new"]?.id;
-    if (!question || submitLock.current || preparing || turn?.state === "pausing" || uploads.some((u) => !u.error) || question.length > 50000) return;
+    if (!question || submitLock.current || preparing || turn?.state === "receiving" || turn?.state === "pausing" || uploads.some((u) => !u.error) || question.length > 50000) return;
     if (turn?.state === "waiting" && turn.inputRequest?.kind === "mode_upgrade") {
       setNotice("补充要求已保留，请点击上方选项确认是否升级工作模式。");
       return;
@@ -103,11 +100,7 @@ export function useWorkspaceActions(deps: ActionDeps) {
       const conversationId = await ensureConversation(conversationTitleText(question));
       const sent = [...draftMaterials];
       let run: RunEnvelope;
-      if (mode === "steer" && turn?.runId && turn.status === "running") {
-        run = (await api.steer(turn.runId, conversationId, question, [], sent.map((m) => m.id), taskFacts)).run;
-        controllers.current[run.run_id]?.abort();
-        delete controllers.current[run.run_id];
-      } else if (turn?.state === "waiting" && turn.runId && turn.inputRequest) {
+      if (turn?.state === "waiting" && turn.runId && turn.inputRequest) {
         run = (await api.resume(turn.runId, conversationId, turn.inputRequest.requestId, question, sent.map((m) => m.id))).run;
       } else {
         const key = createClientRequestId();

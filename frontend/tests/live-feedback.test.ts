@@ -109,16 +109,22 @@ test("输入框与资料面板去掉多余说明文案", () => {
   for (const text of ["仅属于这段对话", "尚未发送的附件可在输入区移除", "供整段对话持续依据", "可随时取消关联"]) assert.ok(!panel.includes(text), text);
 });
 
-test("取消继续处理与排队引导打断，续聊直接发起新回合", () => {
+test("取消继续处理与会话内排队调度，发送按钮运行中原地变停止，取消态只保留顶部状态行", () => {
   const read = (rel: string) => fs.readFileSync(path.join(FRONTEND_DIR, "src", rel), "utf-8");
   const actions = read("features/workspace/hooks/use-workspace-actions.ts");
   assert.ok(!actions.includes("canContinueWithGuidance"));
+  assert.ok(actions.includes('turn?.state === "receiving"'));
   const answer = read("features/workspace/ConversationAnswer.tsx");
   assert.ok(!answer.includes("onContinue"));
   assert.ok(!answer.includes(">继续处理<"));
+  assert.ok(!answer.includes("ws-run-status-cancelled"));
+  assert.ok(answer.includes('message.status !== "cancelled"'));
   const composer = read("features/workspace/ConversationComposer.tsx");
   assert.ok(!composer.includes("补充继续要求"));
   assert.ok(!composer.includes("steerQueued"));
+  assert.ok(!composer.includes("ws-queued-message"));
+  assert.ok(!composer.includes("排队中"));
+  assert.match(composer, /receiving\s*\?\s*\([\s\S]*ws-stop[\s\S]*\)\s*:\s*\([\s\S]*ws-send/);
   const palette = read("features/workspace/CommandPalette.tsx");
   assert.ok(!palette.includes("继续处理当前任务"));
 });

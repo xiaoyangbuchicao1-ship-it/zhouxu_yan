@@ -1,13 +1,13 @@
 import { useState, type MutableRefObject, type RefObject } from "react";
 import { ArrowDown, ArrowUp, FileText, Folder, Library, Paperclip, Sparkles, Square, X } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import type { UserPromptCommand } from "../../shared/api/account-settings-api";
 import { skillDisplayName } from "../../shared/lib/skill-catalog";
 import { ActivityIndicator } from "../../shared/workspace/ActivityIndicator";
 import { IconButton, Menu, MenuItem } from "../../shared/workspace/Primitives";
 import type { MaritimeSkill } from "../maritime/api/maritime-api";
 import type { Project } from "./api/workbench-api";
-import type { PendingTurn, Upload, useWorkspace } from "./hooks/use-workspace";
+import type { Upload, useWorkspace } from "./hooks/use-workspace";
 import { KeyCaps } from "./KeyCaps";
 import { MaterialDescription } from "./MaterialCards";
 import { ModelSelect } from "./ModelSelect";
@@ -25,7 +25,6 @@ export function ConversationComposer({
   atEnd,
   input,
   fileInput,
-  turn,
   receiving,
   commands,
   activeSkill,
@@ -42,7 +41,6 @@ export function ConversationComposer({
   atEnd: MutableRefObject<boolean>;
   input: RefObject<HTMLTextAreaElement>;
   fileInput: RefObject<HTMLInputElement>;
-  turn: PendingTurn | null;
   receiving: boolean;
   commands: UserPromptCommand[];
   activeSkill: MaritimeSkill | null;
@@ -51,7 +49,6 @@ export function ConversationComposer({
   onClearProjectFilter?: () => void;
   openMaterials: () => void;
 }) {
-  const reduced = useReducedMotion();
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissedDraft, setSlashDismissedDraft] = useState<string | null>(null);
   const detail = ws.detail.data;
@@ -87,26 +84,6 @@ export function ConversationComposer({
         )}
       </AnimatePresence>
       <motion.div layout="position" transition={{ type: "spring", stiffness: 400, damping: 40 }} className="ws-composer-wrap">
-        <AnimatePresence initial={false} mode="popLayout">
-          {ws.queuedRuns.map((card) => (
-            <motion.div
-              key={card.runId}
-              layout
-              className="ws-queued-message"
-              initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-            >
-              <span className="ws-queued-mark" aria-hidden="true" />
-              <div className="ws-queued-copy">
-                <span className="ws-queued-label">排队中</span>
-                <span className="ws-queued-text" title={card.question}>{card.question}</span>
-                {card.materials.length > 0 && <span className="ws-queued-meta">已附 {card.materials.length} 份资料</span>}
-              </div>
-            </motion.div>
-          ))}
-        </AnimatePresence>
         {showSlashMenu && (
           <div className="ws-slash-menu" role="listbox" aria-label="快捷指令列表" data-testid="slash-command-menu">
             {slashMatches.map((cmd, idx) => (
@@ -130,6 +107,7 @@ export function ConversationComposer({
           className="ws-composer"
           onSubmit={(e) => {
             e.preventDefault();
+            if (receiving) return;
             atEnd.current = true;
             void ws.send();
           }}
@@ -247,6 +225,7 @@ export function ConversationComposer({
               }
               if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
+                if (receiving) return;
                 atEnd.current = true;
                 void ws.send();
               }
@@ -261,14 +240,15 @@ export function ConversationComposer({
               <ModelSelect catalog={ws.modelCatalog} value={ws.modelProfileId} onChange={ws.setModelProfile} />
               {selectedModel && <ThinkingModeSelect value={ws.thinkingMode} modes={selectedModel.thinking_modes} onChange={ws.setThinkingMode} />}
             </div>
-            {receiving && (
+            {receiving ? (
               <button type="button" className="ws-stop" aria-label="停止回答" onClick={ws.cancel} title="停止当前生成">
-                <Square size={13} /> 停止
+                <Square size={14} fill="currentColor" />
+              </button>
+            ) : (
+              <button className="ws-send" type="submit" aria-label="发送问题" disabled={!ws.draft.trim() || uploading}>
+                <ArrowUp size={20} />
               </button>
             )}
-            <button className="ws-send" type="submit" aria-label="发送问题" disabled={!ws.draft.trim() || uploading || ws.turn?.state === "pausing"}>
-              <ArrowUp size={20} />
-            </button>
           </div>
           <input
             ref={fileInput}

@@ -402,7 +402,7 @@ function Desk({ session }: { session: AuthSession }) {
         <CommandPalette
           open={paletteOpen} onOpenChange={setPaletteOpen}
           conversations={ws.history.data?.conversations ?? []} projects={ws.projects.data?.projects ?? []}
-          commands={commands} canStop={ws.turn?.status === "running"}
+          commands={commands} canStop={ws.busy}
           onNewChat={() => navigate("/workspace")}
           onSelectConversation={(conversationId) => navigate(`/workspace/chat/${conversationId}`)}
           onStartInProject={(projectId) => { void startInProject(projectId); }}

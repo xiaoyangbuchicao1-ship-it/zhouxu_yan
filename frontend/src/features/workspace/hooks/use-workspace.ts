@@ -179,7 +179,6 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
     || currentCards.find((c) => c.status === "waiting_user")
     || currentCards.at(-1)
     || null;
-  const queuedRuns = currentCards.filter((c) => c.status === "queued").sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
   const draft = drafts[id || "new"] || "";
   const draftMaterials = attachments[id || "new"] || [];
   const setDraft = (value: string) => setDrafts((current) => ({ ...current, [id || "new"]: value }));
@@ -405,8 +404,8 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
   const actions = useWorkspaceActions({
     id, api, client, scope, lifetime, draft, draftMaterials, thinkingMode, modelProfileId,
     modelCatalogData: modelCatalog.data, modelSwitchEvents, setModelSwitchEvents, turn,
-    currentCards, cards, setCards, uploads, setUploads, preparing, setPreparing,
-    setDrafts, setAttachments, setNotice, setSuppressedRunIds, suppressedRunsKey,
+    cards, setCards, uploads, setUploads, preparing, setPreparing,
+    setDrafts, setAttachments, setNotice,
     taskFacts, detailFirstQuestion, controllers, sequences, submitLock, ensureConversation,
     applyRun, observe, nameConversation, refresh, act, report,
   });
@@ -418,9 +417,9 @@ export function useWorkspace(session: AuthSession, id?: string, taskContext: Wor
     conversationMode, setConversationMode, modeChanging: false, visibleRuns: currentCards,
     conversationActivity, runningConversationCount, suppressedRunIds, api, scope, notice, setNotice,
     busy: turn?.state === "receiving" || turn?.state === "pausing", projects, history, resources, detail, uploads,
-    act, refresh, report, projectFilter, setProjectFilter, draft, setDraft, draftMaterials, turn, queuedRuns,
+    act, refresh, report, projectFilter, setProjectFilter, draft, setDraft, draftMaterials, turn,
     dismissContinuation, ensureConversation, pause: () => actions.control(false), cancel: () => actions.control(true),
-    steer: () => actions.send("steer"), dismissUpload: (key: string) => setUploads((current) => current.filter((u) => u.key !== key)),
+    dismissUpload: (key: string) => setUploads((current) => current.filter((u) => u.key !== key)),
     ...actions,
   };
 }

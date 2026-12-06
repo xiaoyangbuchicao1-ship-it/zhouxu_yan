@@ -244,18 +244,17 @@ export function ConversationAnswer({
         />
       )}
       {message.status === "pausing" && <div className="ws-run-status" role="status">正在保存当前进度，请稍候…</div>}
-      {message.status === "cancelled" && <div className="ws-run-status ws-run-status-cancelled" role="status">已取消</div>}
       {message.status === "paused" && (
         <div className="ws-run-status" role="status">{message.recovery?.message || "已暂停，已保留当前进度。"}</div>
       )}
       {message.status === "failed" && (
         <div className="ws-run-status" role="status">{message.recovery?.message || "处理未完成，已保留已生成内容。"}</div>
       )}
-      {(actions.answer || actions.recovery) && (
+      {(actions.answer || (actions.recovery && message.status !== "cancelled" && message.recovery?.can_retry)) && (
         <div className="ws-answer-tools">
-          {actions.recovery && (
+          {actions.recovery && message.status !== "cancelled" && message.recovery?.can_retry && (
             <div className="ws-answer-action-group" aria-label="恢复操作">
-              {message.recovery?.can_retry && <button className="ws-secondary-button ws-button-compact" onClick={onRetry}>重新做</button>}
+              <button className="ws-secondary-button ws-button-compact" onClick={onRetry}>重新做</button>
             </div>
           )}
           {actions.answer && (
