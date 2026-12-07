@@ -176,7 +176,8 @@ def build_anthropic_payload(model, request: ModuleRequest[ReasoningInput], sent_
     if cfg.thinking_enabled or cfg.relay_thinking_style == "effort_only":
         if cfg.relay_thinking_style == "adaptive":
             packet["thinking"] = {"type": "adaptive"}
-        effort = "low" if (request.input.purpose in {"compaction", "review"} or request.input.reduce_thinking) else cfg.thinking_mode
+        base_effort = request.input.thinking_override or cfg.thinking_mode
+        effort = "low" if request.input.purpose in {"compaction", "review"} else base_effort
         if effort == "none":
             raise ValueError("anthropic_thinking_required")
         packet["output_config"] = {"effort": effort}

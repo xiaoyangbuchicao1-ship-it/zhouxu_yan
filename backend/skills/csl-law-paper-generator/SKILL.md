@@ -54,7 +54,7 @@ description: 专门撰写并编译符合中国法学核心期刊（尤其是《�
 ### Phase 4｜沙箱双链路编译与体检门禁
 - **舟序内**：调用 `paper_compile(source_path="work/<topic_slug>/paper.typ")`。
 - **本地/CLI**：运行 `python "<Skill目录>/scripts/compile_paper.py" "./work/<topic_slug>/paper.typ" [output_dir]`。
-- 若编译器 Linter 报出语法错误、引注失衡、检索自白、假案名或 AI 语体过界诊断，**必须对 `.typ` 做局部外科手术式改写**（保留已写好的真实证据与优质段落，绝不推倒重来）后再次编译，直至 PDF 与 DOCX 双端全部成功交付。
+- 若编译器 Linter 报出语法错误、引注失衡、检索自白、假案名或 AI 语体过界诊断，**必须对 `.typ` 做局部外科手术式改写**（保留已写好的真实证据与优质段落，绝不推倒重来）后再次编译，直至 PDF 与 DOCX 双端全部成功交付。一旦 `paper_compile` 成功产出非空 PDF 与 DOCX 且无硬错误或严重引注/AI套话告警，**至多做 1 轮集中外科修订 + 1 次终审编译**即直接交付，严禁用多轮 `bash` 脚本或零碎 `edit` 反复润色空转。
 
 ---
 

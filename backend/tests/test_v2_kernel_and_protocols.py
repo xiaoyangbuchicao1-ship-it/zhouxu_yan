@@ -613,11 +613,11 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
                 tools=tools,
                 purpose="main",
                 mode="work",
-                reduce_thinking=True,
+                thinking_override="medium",
             ),
         )
 
-        # Anthropic adaptive + max -> reduce_thinking=True steps effort down to "low" while preserving cache & tools & 65536 budget
+        # Anthropic adaptive + max -> thinking_override="medium" sets effort="medium" while preserving cache & tools & 65536 budget
         s_ant = settings.model_copy(deep=True)
         s_ant.model.protocol = "anthropic_messages"
         s_ant.model.provider = "relay"
@@ -635,9 +635,9 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(p_ant.get("tools"))
         self.assertEqual(p_ant["max_tokens"], 65_536)
         self.assertEqual(p_ant["thinking"], {"type": "adaptive"})
-        self.assertEqual(p_ant["output_config"], {"effort": "low"})
+        self.assertEqual(p_ant["output_config"], {"effort": "medium"})
 
-        # OpenAI Responses max -> reduce_thinking=True steps reasoning.effort down to "low" while keeping tools & 65536 budget
+        # OpenAI Responses max -> thinking_override="medium" sets reasoning.effort="medium" while keeping tools & 65536 budget
         s_gpt = settings.model_copy(deep=True)
         s_gpt.model.protocol = "openai_responses"
         s_gpt.model.provider = "relay"
@@ -655,9 +655,9 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         p_gpt = m_gpt._payload(req)
         self.assertTrue(p_gpt.get("tools"))
         self.assertEqual(p_gpt["max_output_tokens"], 65_536)
-        self.assertEqual(p_gpt["reasoning"], {"effort": "low"})
+        self.assertEqual(p_gpt["reasoning"], {"effort": "medium"})
 
-        # DeepSeek Chat Completions max -> reduce_thinking=True steps reasoning_effort down to "low" while keeping tools & 65536 budget
+        # DeepSeek Chat Completions max -> thinking_override="medium" sets reasoning_effort="medium" while keeping tools & 65536 budget
         s_ds = settings.model_copy(deep=True)
         s_ds.model.protocol = "deepseek_chat_completions"
         s_ds.model.name = "deepseek-v4-pro"
@@ -667,10 +667,10 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(p_ds.get("tools"))
         self.assertEqual(p_ds["max_tokens"], 65_536)
         self.assertEqual(p_ds["thinking"], {"type": "enabled"})
-        self.assertEqual(p_ds["reasoning_effort"], "low")
+        self.assertEqual(p_ds["reasoning_effort"], "medium")
 
-        # Harness loop: length truncation -> next round sets reduce_thinking=True -> normal completion resets it to False
-        seen_reduce_flags: list[bool] = []
+        # Harness loop: sticky progressive step-down (None -> "medium" -> "medium" -> "low")
+        seen_overrides: list[str | None] = []
 
         class _LengthThenRecoverModel:
             def __init__(self):
@@ -698,8 +698,8 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
 
             async def decide(self, request):
                 self.turn += 1
-                seen_reduce_flags.append(bool(request.input.reduce_thinking))
-                if self.turn == 1:
+                seen_overrides.append(request.input.thinking_override)
+                if self.turn in {1, 3}:
                     return DecisionProposal(kind="answer", answer="", incomplete=True, finish_reason="length")
                 if self.turn == 2:
                     return DecisionProposal(
@@ -726,7 +726,238 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
             run_id="run_len_harness",
         )
         self.assertEqual(res.status, "succeeded")
-        self.assertEqual(seen_reduce_flags, [False, True, False])
+        self.assertEqual(seen_overrides, [None, "medium", "medium", "low"])
 
         skill_md = (Path(__file__).resolve().parents[1] / "skills" / "csl-law-paper-generator" / "SKILL.md").read_text("utf-8")
         self.assertIn("禁止思考预演全文", skill_md)
+
+    async def test_10_compaction_handoff_preserves_exhausted_tools_and_research_converged_error(self) -> None:
+        from backend.domains.agent.action import RegisteredAction
+        from backend.domains.agent.compactor import ContextCompactor
+        from backend.domains.agent.ledger import LedgerMessage, MessageLedger
+        from backend.domains.agent.policies.loop_guard import LoopGuard
+        from backend.domains.agent.policies.progress import ProgressProjector
+        from backend.domains.agent.run_telemetry import RunTelemetryTracker
+        from backend.domains.agent.tool_runner import execute_action_batch
+
+        settings = load_settings().model_copy(deep=True)
+        ledger = MessageLedger()
+        ledger.append(LedgerMessage(role="user", name="current_user_request", content="写一篇海事论文"))
+        for i in range(4):
+            ledger.append(LedgerMessage(role="assistant", tool_calls=[{"id": f"c_{i}", "type": "function", "function": {"name": "search_cases", "arguments": "{}"}}], origin_run_id="r_cmp"))
+            ledger.append(LedgerMessage(role="tool", tool_call_id=f"c_{i}", tool_name="search_cases", content="检索摘要 " + ("B" * 2000), origin_run_id="r_cmp"))
+
+        class _FakeCompModel:
+            def estimate_context(self, system_prompt, messages, tools, *, run_id, mode=None, purpose="main"):
+                return RequestEstimate(tokens=3000, method="utf8_upper_bound_estimate")
+
+            async def decide(self, request):
+                return DecisionProposal(kind="answer", answer="摘要：已完成法规和案例建证。", finish_reason="stop")
+
+        compactor = ContextCompactor(_FakeCompModel(), settings)
+        await compactor.compact(
+            ledger=ledger,
+            run_id="r_cmp",
+            system_prompt="sys",
+            tools=[],
+            active_skills=[{"skill_id": "csl-law-paper-generator", "version": "4.0"}],
+            current_tokens=170_000,
+            workspace_files=["work/ru/ledger.md", "work/ru/paper.typ"],
+            exhausted_tools={"search_cases", "web_search"},
+        )
+        anchor = str(ledger.messages[0].content)
+        self.assertIn("work/ru/paper.typ", anchor)
+        self.assertIn("search_cases", anchor)
+        self.assertIn("web_search", anchor)
+
+        # execute_action_batch returns "research_converged" (not "tool_repeated") for exhausted_tools
+        class _DummySearchTool:
+            spec = ToolSpec(name="search_cases", description="检索案例", parameters={"type": "object", "properties": {"query": {"type": "string"}}}, read_only=True)
+
+            async def execute_context(self, r):
+                raise AssertionError("should not execute exhausted tool")
+
+        class _DummyCtx:
+            def allocate_tool_context(self, used, count, imgs=0):
+                return {"tokens": 4000, "chars": 4000}
+
+            def supports_images(self):
+                return False
+
+        events = MemoryEventSink()
+        test_ledger = MessageLedger()
+        retained: list[dict] = []
+        await execute_action_batch(
+            action_requests=[ActionRequest(tool_name="search_cases", arguments={"query": "制裁"}, action_id="s_exh")],
+            available_tools=[_DummySearchTool.spec],
+            registered_specs={"search_cases": _DummySearchTool.spec},
+            mode_allowed_names={"search_cases"},
+            exhausted_tools={"search_cases"},
+            active_skills=[],
+            retained_results=retained,
+            source_refs=[],
+            tool_counts={},
+            ledger=test_ledger,
+            loop_guard=LoopGuard(),
+            tracker=RunTelemetryTracker(run_id="r_exh", conversation_id="c_exh", account_id="a_exh", mode="work", model_profile_id="claude", upstream_model_id="claude", protocol="anthropic_messages", thinking_mode="max", created_at="2026-12-07T00:00:00Z", started_at=0.0),
+            projector=ProgressProjector(settings, None, "r_exh"),
+            action_module=RegisteredAction({"search_cases": _DummySearchTool()}, settings),
+            model_context=_DummyCtx(),
+            material_catalog=None,
+            settings=settings,
+            run_id="r_exh",
+            mode="work",
+            account_id="a_exh",
+            conv_id_or_sess="c_exh",
+            display_round=1,
+            est_tokens=1000,
+            deadline=9e9,
+            guard=lambda: None,
+        )
+        self.assertEqual(retained[0]["error"]["code"], "research_converged")
+
+        skill_md = (Path(__file__).resolve().parents[1] / "skills" / "csl-law-paper-generator" / "SKILL.md").read_text("utf-8")
+        self.assertIn("至多做 1 轮", skill_md)
+
+    async def test_11_convergence_preserves_three_corpus_and_anthropic_max_drafting_guard(self) -> None:
+        from backend.domains.agent.action import RegisteredAction
+        from backend.domains.agent.helpers import should_converge_to_writing
+        from backend.domains.agent.kernel import Harness
+
+        avail = {"information_card_search", "dynamic_rag_search", "search_cases", "write"}
+        # Only 1 of 3 corpus searched at 121K tokens, round 4 (< 14, < 155K) -> must NOT lock out dynamic_rag_search / search_cases prematurely
+        self.assertFalse(
+            should_converge_to_writing(
+                mode="work",
+                round_index=4,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"information_card_search": 5, "information_card_read": 5},
+                context_tokens=121_210,
+                protocol="anthropic_messages",
+                available_tools=avail,
+            )
+        )
+        # Once all 3 corpus tools have >= 1 call, 121K tokens triggers convergence
+        self.assertTrue(
+            should_converge_to_writing(
+                mode="work",
+                round_index=4,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"information_card_search": 2, "dynamic_rag_search": 1, "search_cases": 1},
+                context_tokens=121_210,
+                protocol="anthropic_messages",
+                available_tools=avail,
+            )
+        )
+
+        # Harness with anthropic_messages + thinking_mode="max" proactively sets thinking_override="medium" when converging to drafting
+        settings = load_settings().model_copy(deep=True)
+        settings.model.protocol = "anthropic_messages"
+        seen_requests: list = []
+
+        class _SkillReadTool:
+            spec = ToolSpec(name="read_skill", description="读取技能", parameters={"type": "object", "properties": {"skill_id": {"type": "string"}}}, read_only=True)
+
+            async def execute_context(self, r):
+                return ActionResult(
+                    tool_name="read_skill",
+                    action_id=r.input.action_id,
+                    outcome="ok",
+                    result={"status": "ok", "skill_id": "csl-law-paper-generator", "version": "4.0", "requires_work_mode": True, "body": "ok"},
+                )
+
+        class _StubTool:
+            def __init__(self, name: str, read_only: bool = True):
+                self.spec = ToolSpec(name=name, description=name, parameters={"type": "object", "properties": {}}, read_only=read_only)
+
+            async def execute_context(self, r):
+                return ActionResult(tool_name=self.spec.name, action_id=r.input.action_id, outcome="ok", result={"status": "ok", "items": []})
+
+        tools_map = {
+            "read_skill": _SkillReadTool(),
+            "information_card_search": _StubTool("information_card_search"),
+            "dynamic_rag_search": _StubTool("dynamic_rag_search"),
+            "search_cases": _StubTool("search_cases"),
+            "write": _StubTool("write", read_only=False),
+            "paper_compile": _StubTool("paper_compile", read_only=False),
+        }
+
+        class _AnthropicMaxConvModel:
+            def __init__(self):
+                self.turn = 0
+                self.input_tok = 0
+
+            def context_budget(self):
+                return RequestBudget(
+                    model_id="claude-sonnet-5-5", purpose="main", raw_tokens=1_048_576,
+                    effective_tokens=1_048_576, input_limit=1_048_576, output_reserved=65_536,
+                    safety_tokens=52_429, hard=930_611, target=681_574, warning=734_003,
+                    low=629_145, counting_method="utf8_upper_bound_estimate",
+                )
+
+            def estimate_context(self, system_prompt, messages, tools, *, run_id, mode=None, purpose="main"):
+                return RequestEstimate(tokens=4000, method="utf8_upper_bound_estimate")
+
+            def supports_images(self) -> bool:
+                return False
+
+            def allocate_tool_context(self, used_tokens, call_count, image_count=0):
+                return {"tokens": 8000, "chars": 8000}
+
+            def last_input_tokens(self, run_id: str) -> int:
+                return self.input_tok
+
+            async def decide(self, request):
+                self.turn += 1
+                seen_requests.append(request)
+                if self.turn == 1:
+                    self.input_tok = 20_000
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[ActionRequest(tool_name="read_skill", arguments={"skill_id": "csl-law-paper-generator"}, action_id="sk_1")],
+                    )
+                if self.turn == 2:
+                    self.input_tok = 125_000
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[
+                            ActionRequest(tool_name="information_card_search", arguments={"q": "1"}, action_id="c1"),
+                            ActionRequest(tool_name="information_card_search", arguments={"q": "2"}, action_id="c1b"),
+                            ActionRequest(tool_name="dynamic_rag_search", arguments={}, action_id="c2"),
+                            ActionRequest(tool_name="search_cases", arguments={}, action_id="c3"),
+                        ],
+                    )
+                if self.turn == 3:
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[
+                            ActionRequest(tool_name="write", arguments={}, action_id="w1"),
+                            ActionRequest(tool_name="paper_compile", arguments={}, action_id="pc1"),
+                        ],
+                    )
+                return DecisionProposal(kind="answer", answer="已完成分段写入与编译", finish_reason="stop")
+
+        class _FakeExecTools:
+            def collect_artifacts(self, *args, **kwargs):
+                return [{"name": "paper.pdf", "size_bytes": 1000}, {"name": "paper.docx", "size_bytes": 1000}]
+
+        harness = Harness(
+            model=_AnthropicMaxConvModel(),
+            action=RegisteredAction(tools_map, settings),
+            settings=settings,
+            tools=[t.spec for t in tools_map.values()],
+            events=MemoryEventSink(),
+            execution_tools=_FakeExecTools(),
+        )
+        res = await harness.run(
+            RunInput(text="撰稿", mode="work", model_profile_id="relay:claude-sonnet-5-5", thinking_mode="max"),
+            run_id="run_ant_conv",
+        )
+        self.assertEqual(res.status, "succeeded")
+        # Turn 1 & Turn 2 keep original max (None override); Turn 3 after convergence proactively uses "medium" BEFORE any length crash!
+        self.assertEqual([r.input.thinking_override for r in seen_requests[:3]], [None, None, "medium"])
+        conv_msg = str(seen_requests[2].input.messages[-1].content)
+        self.assertIn("导语与第一章", conv_msg)
+        self.assertNotIn("完整 .typ 源稿", conv_msg)

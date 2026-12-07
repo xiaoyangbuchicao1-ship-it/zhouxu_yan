@@ -28,16 +28,10 @@ from backend.contracts.schemas.core import Error, ModuleRequest, PortError
 from backend.domains.agent.compactor import ContextCompactor, SOFT_COMPACT_TRIGGER_TOKENS
 from backend.domains.agent.control import RunControl, StopRequested
 from backend.domains.agent.helpers import (
-    EXTERNAL_RESEARCH_TOOLS,
-    Halt,
-    REQUEST_WORK_MODE_TOOL,
-    mode_upgrade_request_spec,
-    rebuild_active_skills,
-    recover_pending_writes,
-    resolve_convergence_context_tokens,
-    resolve_module_timeout,
-    restore_loop_guard_from_ledger,
-    should_converge_to_writing,
+    EXTERNAL_RESEARCH_TOOLS, THREE_CORPUS_TOOLS, Halt, REQUEST_WORK_MODE_TOOL,
+    mode_upgrade_request_spec, rebuild_active_skills, recover_pending_writes,
+    resolve_convergence_context_tokens, resolve_module_timeout,
+    restore_loop_guard_from_ledger, should_converge_to_writing, step_down_thinking_mode,
 )
 from backend.domains.agent.ledger import (
     MessageLedger,
@@ -310,7 +304,8 @@ class Harness:
             budget = self.model_context.context_budget()
             exhausted_tools: set[str] = set()
             active_max_rounds = self.settings.runtime.work_max_rounds if value.mode == "work" else self.settings.runtime.max_rounds
-            convergence_triggered = finalizing = reduce_thinking = False
+            convergence_triggered = finalizing = False
+            thinking_override: str | None = None
             gate_retries = length_recoveries = stagnant_rounds = 0
             clarification_redirected = not any(isinstance(a, dict) and "answers" in a for a in (value.facts.get("user_answers") or {}).values())
             selected_skill_id = (value.facts or {}).get("skill_id")
@@ -327,19 +322,17 @@ class Harness:
                     last_input_tokens = int(actual_fn(run_id))
                 effective_tokens = resolve_convergence_context_tokens(last_input_tokens, est_tokens)
 
-                # 第一道防线：work 模式论文检索主动收口
+                # 第一道防线：work 模式论文检索主动收口（三库全检保护 + Anthropic max 防 8 分钟写稿思考黑洞）
+                avail_names = {t.name for t in available_tools}
                 if not convergence_triggered and should_converge_to_writing(
                     mode=value.mode, round_index=round_index, max_rounds=active_max_rounds,
-                    active_skills=active_skills, tool_counts=tool_counts, context_tokens=effective_tokens, protocol=tracker.protocol,
+                    active_skills=active_skills, tool_counts=tool_counts, context_tokens=effective_tokens, protocol=tracker.protocol, available_tools=avail_names,
                 ):
-                    exhausted_tools.update(EXTERNAL_RESEARCH_TOOLS & {t.name for t in available_tools})
+                    exhausted_tools.update((EXTERNAL_RESEARCH_TOOLS & avail_names) - {t for t in THREE_CORPUS_TOOLS if tool_counts.get(t, 0) == 0})
                     convergence_triggered = True
-                    ledger.append(
-                        LedgerMessage(
-                            role="user", origin_run_id=run_id,
-                            content="检索阶段已达轮次或上下文预算并收口；工作区 inputs/ 原稿与已核验依据均已就绪。请立即调用 write / write(..., append=true) 完成研究台账与完整 .typ 源稿，随后调用 paper_compile 编译生成 PDF 与 Word 后交付。",
-                        )
-                    )
+                    if tracker.protocol == "anthropic_messages" and (thinking_override or value.thinking_mode) == "max":
+                        thinking_override = "medium"
+                    ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="检索阶段已收口；工作区 inputs/ 原稿与已核验依据均已就绪。严禁在内部思考中预演全文或单次写入整篇论文；请本轮仅先调用 write 写入轻量 ledger.md 与 paper.typ 的导语与第一章（约 3500~5000 字），后续按节 write(..., append=true) 续写后再调用 paper_compile 编译生成 PDF 与 Word。"))
 
                 # 第二道防线：165K 软顶或超 warning 触发一次压透至 ~45K 的深度压缩
                 compacted_this_round = False
@@ -347,9 +340,9 @@ class Harness:
                 if effective_tokens >= SOFT_COMPACT_TRIGGER_TOKENS or est_tokens > budget.warning:
                     projector.emit("synthesizing", "整理并压缩历史上下文", round_no=display_round)
                     comp_from, comp_to = await compactor.compact(
-                        ledger=ledger, run_id=run_id, system_prompt=system_prompt,
-                        tools=available_tools, active_skills=active_skills,
-                        current_tokens=effective_tokens or est_tokens,
+                        ledger=ledger, run_id=run_id, system_prompt=system_prompt, tools=available_tools, active_skills=active_skills,
+                        current_tokens=effective_tokens or est_tokens, exhausted_tools=exhausted_tools,
+                        workspace_files=[str(a.get("relative_path") or a.get("name")) for a in current_artifacts(True) if isinstance(a, dict) and (a.get("relative_path") or a.get("name"))],
                     )
                     compacted_this_round = True
                     compaction_count = ledger.compacted_count
@@ -386,14 +379,14 @@ class Harness:
                         context={"mode": value.mode, "conversation_id": conversation_id or session_id},
                         input=ReasoningInput(
                             run_id=run_id, system_prompt=system_prompt, messages=list(ledger.messages),
-                            tools=available_tools if not is_final_round else [], purpose=purpose, mode=value.mode, reduce_thinking=reduce_thinking,
+                            tools=available_tools if not is_final_round else [], purpose=purpose, mode=value.mode, thinking_override=thinking_override,
                         ),
                     )
                     call_began = perf_counter()
                     try:
                         decide_fn = getattr(self.model, "decide_stream", None)
                         op = decide_fn(req, _on_delta) if callable(decide_fn) else self.model.decide(req)
-                        t_timeout = resolve_module_timeout(self.settings, "reasoning", req.input, mode=value.mode, remaining=deadline - perf_counter(), thinking_mode=value.thinking_mode)
+                        t_timeout = resolve_module_timeout(self.settings, "reasoning", req.input, mode=value.mode, remaining=deadline - perf_counter(), thinking_mode=thinking_override or value.thinking_mode)
                         proposal = await asyncio.wait_for(control.read(op), timeout=t_timeout)
                         usage_snap = getattr(self.model_context, "last_usage", lambda _r: None)(run_id) or {}
                         new_in = tracker.record_model_success(
@@ -451,13 +444,12 @@ class Harness:
                 if proposal.incomplete:
                     if proposal.finish_reason == "length" and length_recoveries < 2 and not finalizing:
                         length_recoveries += 1
-                        reduce_thinking = True
+                        thinking_override = step_down_thinking_mode(thinking_override or value.thinking_mode)
                         if proposal.answer:
                             ledger.append(LedgerMessage(role="assistant", content=proposal.answer, origin_run_id=run_id))
                         ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="单次输出或内部思考过长导致截断。严禁在内部思考中预演全文；请立即调用 write(..., append=true) 仅续写当前 1 节正文（约 3500~5000 字），分段完成后再编译。"))
                         continue
                     return finish("failed", answer=proposal.answer, error=self.settings.error("model_output_incomplete"))
-                reduce_thinking = False
 
                 if can_offer_mode_upgrade and proposal.kind == "action" and any(
                     r.tool_name == REQUEST_WORK_MODE_TOOL.name or (r.tool_name in registered_specs and r.tool_name not in mode_allowed_names)

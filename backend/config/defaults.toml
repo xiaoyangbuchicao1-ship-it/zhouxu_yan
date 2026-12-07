@@ -430,6 +430,7 @@ execution_conflict = "文件已存在或已被修改，本次未写入。请先 
 execution_exact_match = "没有找到唯一的可修改内容（匹配为 0 处或多处），文件未被修改。请先 read 目标文件核对原文并扩大上下文后再 edit，或使用 write 并传入 overwrite=true 覆写。"
 artifact_validation_failed = "文件已经生成，但预览检查没有完成。"
 tool_repeated = "相同参数已重复取得相同结果，本次未重新执行；请利用已有回执、调整方法或交付已完成部分。"
+research_converged = "检索阶段已收口关闭，外部检索工具不再执行；请直接基于工作区已有原稿、台账与已查依据推进 write 分章写作并调用 paper_compile 编译交付。"
 module_failed = "模块执行失败。"
 model_unavailable = "模型服务暂时不可用。"
 model_rejected = "模型服务拒绝请求，请检查配置。"

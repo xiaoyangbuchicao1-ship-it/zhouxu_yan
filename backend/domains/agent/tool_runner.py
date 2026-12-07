@@ -54,9 +54,11 @@ async def execute_action_batch(
         name = req.tool_name
         spec = next((t for t in available_tools if t.name == name), None)
         reuse = bool(spec and spec.reuse_identical_results)
-        blocked = name in exhausted_tools or loop_guard.is_repeated_request(
+        exhausted = name in exhausted_tools
+        repeated = not exhausted and loop_guard.is_repeated_request(
             req, reuse_identical=reuse, limit=settings.context_policy.repeated_tool_limit
         )
+        blocked = exhausted or repeated
         stage = action_stage(name)
         projector.emit(stage, action_label(name, req.arguments), round_no=display_round)
         superseded_res = maybe_superseded_skill_result(req, active_skills, mode=mode or "chat")
@@ -65,7 +67,9 @@ async def execute_action_batch(
             res = make_not_executed_result(settings, req, "tool_not_available_in_mode")
         elif superseded_res is not None:
             res = superseded_res
-        elif blocked:
+        elif exhausted:
+            res = make_not_executed_result(settings, req, "research_converged")
+        elif repeated:
             res = make_not_executed_result(settings, req, "tool_repeated")
         else:
             tool_counts[name] = tool_counts.get(name, 0) + 1

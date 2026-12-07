@@ -106,7 +106,7 @@
 - **WHEN** `anthropic_messages` 协议流式输出 `tool_use` 参数 JSON 时因 `stop_reason == "max_tokens"` 截断
 - **THEN** 适配器在 `content_block_stop` 不提前抛出 `model_invalid_response`，而是待 `message_delta` 确认 `max_tokens` 后作为 `length` 截断交由内核触发分章续写提醒（`write(..., append=true)`），避免盲目原样重试浪费额度。
 - **WHEN** 任意 `main` 轮次因 `finish_reason == "length"` 触发内核截断恢复（`length_recoveries < 2`）
-- **THEN** 下一恢复轮次通过 `ReasoningInput.reduce_thinking = True` 保持完整 `tools` 与 `work` 模式 `output_reserved` 上限，同时在各协议载荷中临时将思考/推理强度降至 `"low"`（Anthropic Messages 维持 `thinking={"type":"adaptive"}` 不破坏前缀缓存），待恢复轮次正常完成后立即自动恢复原 `thinking_mode`。
+- **THEN** 下一恢复轮次通过粘性递增降档字段 `ReasoningInput.thinking_override`（经 `step_down_thinking_mode` 按 `max/xhigh/high -> medium -> low` 逐步降档并持续保持至本次 Run 结束，不再回跳重思考）保持完整 `tools` 与 `work` 模式 `output_reserved` 上限，Anthropic Messages 维持 `thinking={"type":"adaptive"}` 不破坏前缀缓存，同时按当前 `thinking_override` 解析单轮调用超时。
 - **WHEN** `anthropic_messages` 或 `openai_responses` 协议在 HTTP 200 SSE 流或响应体中收到 `error` / `response.failed` 事件（如中转站上游断流 `{"type":"api_error","message":"Upstream response stream failed"}`、`overloaded_error`、`server_error` 或 `rate_limit_error`）
 - **THEN** 适配器保留脱敏后的原始错误载荷写入日志与事件诊断，将上游服务端断流/过载/限流错误归类为可重试的 `model_unavailable`（余额/配额不足归类为 `model_quota_exhausted`），且即便此前已流式输出前置文本也抛出可重试 `PortError` 交由内核自动重试，不得误归类为不可重试错误或 0 次重试直接失败。
 - **WHEN** Run 因 `round_limit`、`timeout`、`deliverable_missing`、`model_invalid_response`、`model_unavailable` 或 `model_output_incomplete` 停止且无可见正文输出
@@ -122,7 +122,9 @@
 - **WHEN** `Harness` 在 v2 架构下执行任意对话或工作模式 Run
 - **THEN** 智能体内核直接基于严格 Append-Only 的 `MessageLedger`（`system` + 锁定 `tools` + 历史 + 当轮尾追加消息）运行，彻底移除 `InMemoryMemory`、`TextPerception`、`ContextItem`、`context-inventory`、`active-skill-state` 每轮重写机制，以及 `deliver_response` 人工控制工具与 `DeliveryText` 状态机，全面回归 DeepSeek / OpenAI Responses / Anthropic Messages 原生文本流与原生工具调用；统一由 `prompt_policy` 单一真相源基于 `mode` + `tools` + `SkillRegistry` 生成一致系统提示词，确保 `chat` 模式不误弹“升级工作模式”。
 - **WHEN** 上下文持续增长
-- **THEN** 除第一道 `work` 论文收口防线（C8：`round_index >= 14` / 外部检索 `>= 20` / 实测 `input_tokens >= 110,000` 且外部检索 `>= 4`）外，配置第二道兜底压缩防线：无论模型标称窗口大小（含 1M 上下文），一旦上游实测 `input_tokens >= 165,000`（无实测值时按 `// 3` 折算）或触发预算硬限，立即执行 `ContextCompactor` 将旧历史**一次压透至 ~45,000 tokens**（强制保留工作区文件指针、已激活 Skill ID、任务目标结构化摘要及最近 2 轮完整工具往返），并把压缩前/后 Token 与触发事件持久化到 `model_calls`。
+- **THEN** 除第一道 `work` 论文收口防线（C8：`round_index >= 14` / 外部检索 `>= 20` / 实测 `input_tokens >= 110,000` 且外部检索 `>= 4`）外，配置第二道兜底压缩防线：无论模型标称窗口大小（含 1M 上下文），一旦上游实测 `input_tokens >= 165,000`（无实测值时按 `// 3` 折算）或触发预算硬限，立即执行 `ContextCompactor` 将旧历史**一次压透至 ~45,000 tokens**（传入真实 `workspace_files` 与已收口工具清单 `exhausted_tools`，强制写入 `[交接锚点]`，连同已激活 Skill ID、任务目标与最近 2 轮完整工具往返一并保留），并把压缩前/后 Token 与触发事件持久化到 `model_calls`；若模型在研究收口后仍尝试调用 `exhausted_tools` 内的外部检索工具，执行器返回专属 `research_converged` 提示而非误导性的 `tool_repeated`。
+- **WHEN** 启用 `csl-law-paper-generator` 的 `work` 模式运行在 `round_index < 14` 且 `context_tokens < 155,000` 时触及 `110,000` token 收口阈值，或 `anthropic_messages` 协议在 `max` 档由检索收口切换至分章写稿阶段
+- **THEN** `should_converge_to_writing` 不得提前封锁尚未调用过的三库核心检索工具（`information_card_search`、`dynamic_rag_search`、`search_cases`），收口时亦将未调用过的三库工具保留在可执行范围以确保 `three_corpus_checked` 完整通过；对于 `anthropic_messages` 协议下 `thinking_mode == "max"` 的写稿收口轮，内核主动通过 `thinking_override = "medium"` 切至中档思考并在收敛提示中明确禁止内部思考预演全文、仅首写 `ledger.md` 与第一章，消除长达数分钟的 `length` 截断黑洞并保住 5 分钟提示缓存窗口。
 - **WHEN** 每一轮向模型发起调用或执行工具调用
 - **THEN** 内核计算当轮稳定前缀哈希 `prefix_hash` 并比对同 Run 上一轮检测是否发生非预期前缀失效（`prefix_invalidated`），并将每次模型尝试（含 TTFT、4 项 Token、命中率、前缀失效、压缩标记、脱敏上游错误）写入热账 `model_calls`、工具明细（含 `round_index`、脱敏入参/回执摘要与 `hit_count`）写入 `tool_calls`，Run 终态（`succeeded / failed / cancelled`）结算写入 `run_telemetry_summary`；彻底移除 `pause / pausing / steer / continue_run / queue` 残留调度状态机。
 

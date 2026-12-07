@@ -103,10 +103,11 @@ def build_responses_payload(model, request: ModuleRequest[ReasoningInput]) -> di
     if cache_scope:
         packet["prompt_cache_key"] = f"zx:{hashlib.sha256(str(cache_scope).encode('utf-8')).hexdigest()[:32]}"
     if cfg.relay_effort_supported:
+        base_effort = request.input.thinking_override or cfg.thinking_mode
         effort = (
             "low"
-            if (request.input.purpose in {"compaction", "review"} or request.input.reduce_thinking) and cfg.thinking_mode not in {"none", "low"}
-            else cfg.thinking_mode
+            if request.input.purpose in {"compaction", "review"} and base_effort not in {"none", "low"}
+            else base_effort
         )
         packet["reasoning"] = {"effort": effort}
     return packet

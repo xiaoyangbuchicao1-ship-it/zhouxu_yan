@@ -22,6 +22,7 @@ EXTERNAL_RESEARCH_TOOLS = frozenset({
     "read_material",
     "search_material",
 })
+THREE_CORPUS_TOOLS = frozenset({"information_card_search", "dynamic_rag_search", "search_cases"})
 
 
 class Halt(Exception):
@@ -170,6 +171,13 @@ def restore_loop_guard_from_ledger(loop_guard, messages: list[LedgerMessage], re
                     loop_guard.note(req, res)
 
 
+def step_down_thinking_mode(current: str | None) -> str:
+    tier = (current or "").strip().lower()
+    if tier in {"max", "xhigh", "high"}:
+        return "medium"
+    return "low"
+
+
 def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, remaining: float, thinking_mode: str | None = None) -> float:
     timeout = settings.runtime.call_timeout_seconds
     if name == "reasoning":
@@ -224,11 +232,15 @@ def should_converge_to_writing(
     tool_counts: dict[str, int],
     context_tokens: int = 0,
     protocol: str | None = None,
+    available_tools: set[str] | None = None,
 ) -> bool:
     if mode != "work" or tool_counts.get("paper_compile", 0) > 0:
         return False
     has_paper_skill = any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills)
     if has_paper_skill and tool_counts.get("write", 0) == 0:
+        missing_corpus = (THREE_CORPUS_TOOLS & available_tools) - {t for t, c in tool_counts.items() if c > 0} if available_tools else set()
+        if missing_corpus and round_index < 14 and context_tokens < 155_000:
+            return False
         ext_calls = sum(tool_counts.get(t, 0) for t in EXTERNAL_RESEARCH_TOOLS)
         if protocol == "openai_responses":
             if ext_calls >= 20 or (round_index >= 14 and ext_calls >= 14) or round_index >= 24 or (context_tokens >= 110_000 and ext_calls >= 4):

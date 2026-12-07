@@ -146,7 +146,7 @@ def build_chat_payload(model, request: ModuleRequest[ReasoningInput]) -> dict[st
     if tools:
         packet["tools"] = tools
         packet["tool_choice"] = "auto"
-    effort = "low" if request.input.reduce_thinking and cfg.thinking_mode not in {"none", "low"} else cfg.thinking_mode
+    effort = request.input.thinking_override or cfg.thinking_mode
     if cfg.protocol == "deepseek_chat_completions":
         packet["thinking"] = {"type": "enabled" if cfg.thinking_enabled and request.input.purpose != "compaction" else "disabled"}
         if cfg.thinking_enabled and request.input.purpose != "compaction":
