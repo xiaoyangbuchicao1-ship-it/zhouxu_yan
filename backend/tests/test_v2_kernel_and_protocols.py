@@ -439,3 +439,6 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
             missing_paper_artifacts([], [], request_text="请帮我总结这份 PDF 材料的核心要点"),
             [],
         )
+        skill_md = (Path(__file__).resolve().parents[1] / "skills" / "csl-law-paper-generator" / "SKILL.md").read_text("utf-8")
+        self.assertIn("append=true", skill_md)
+        self.assertIn("强制分段写入", skill_md)
