@@ -52,7 +52,7 @@ output_tokens = 49152
 call_timeout_seconds = 360.0
 
 [model.modes.max]
-output_tokens = 32768
+output_tokens = 65536
 call_timeout_seconds = 360.0
 
 [context_policy]

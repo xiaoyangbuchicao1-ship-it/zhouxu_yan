@@ -162,7 +162,7 @@ class NativeProtocolModel(DeepSeekModel):
         message, finish, tokens = self._normalize_response(request, data)
         # An empty/failed response is not a completed answer.
         decision = self._decode_message(request, message, finish)
-        if decision.kind == "answer" and not (decision.answer or "").strip():
+        if decision.kind == "answer" and not (decision.answer or "").strip() and not (decision.incomplete and decision.finish_reason == "length"):
             raise PortError(self.settings.error("model_invalid_response", retryable=True))
         self._remember(request, message, decision, self._response_frame(data))
         return decision, tokens, finish

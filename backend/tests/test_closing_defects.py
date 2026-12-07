@@ -327,6 +327,46 @@ class WorkspaceClosingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tool_calls", message)
         self.assertEqual(tokens, 16484)
 
+    def test_anthropic_truncated_tool_json_at_max_tokens_recovers_in_decode_native_and_max_budget(self):
+        from backend.adapters.llm.anthropic import AnthropicMessagesModel
+        from backend.config.settings import load_settings
+        from backend.contracts.model_context import ModelCapabilities
+        from backend.contracts.modules.loop import LedgerMessage, ReasoningInput
+        from backend.contracts.schemas.core import ModuleRequest
+        from pydantic import SecretStr
+        from backend.adapters.storage.memory_events import MemoryEventSink
+
+        settings = load_settings().model_copy(deep=True)
+        self.assertEqual(settings.model.modes["max"].output_tokens, 65536)
+        settings.model.protocol = "anthropic_messages"
+        settings.model.provider = "relay"
+        settings.model.name = "claude-sonnet-5-5"
+        settings.model.endpoint = "https://api.anthropic.com/v1/messages"
+        settings.model.allowed_hosts = ["api.anthropic.com"]
+        settings.model_capabilities["claude-sonnet-5-5"] = ModelCapabilities(
+            provider="relay", version_or_alias="claude-sonnet-5-5", model_id="claude-sonnet-5-5",
+            raw_context_tokens=1_048_576, max_generation_tokens=131_072, generation_includes_thinking=True,
+            image_transport="none", source=["test"], notes="",
+        )
+        model = AnthropicMessagesModel(settings, SecretStr("sk-t"), MemoryEventSink())
+        req = ModuleRequest(
+            run_id="r_trunc",
+            call_id="c_trunc",
+            input=ReasoningInput(run_id="r_trunc", system_prompt="sys", messages=[LedgerMessage(role="user", content="write paper")], tools=[]),
+        )
+        data = {
+            "type": "message",
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "write", "input": {}, "_truncated_json": True}],
+            "stop_reason": "max_tokens",
+            "usage": {"input_tokens": 100, "output_tokens": 32768},
+        }
+        decision, _, finish = model._decode_native(req, data)
+        self.assertEqual(finish, "length")
+        self.assertTrue(decision.incomplete)
+        self.assertEqual(decision.finish_reason, "length")
+        self.assertEqual(decision.kind, "answer")
+        self.assertEqual(decision.answer, "")
+
     async def test_anthropic_sse_api_error_after_preamble_raises_retryable_model_unavailable(self):
         from backend.adapters.llm.anthropic import AnthropicMessagesModel
         from backend.adapters.storage.memory_events import MemoryEventSink

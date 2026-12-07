@@ -159,8 +159,6 @@ def decode_native_decision(model, message: dict, finish_reason: str | None) -> D
     calls = message.get("tool_calls") or []
     content = message.get("content")
     if finish_reason == "length":
-        if not content and not calls:
-            raise PortError(model.settings.error("model_output_incomplete"))
         return DecisionProposal(kind="answer", answer=str(content or ""), incomplete=True, finish_reason="length")
     if finish_reason not in ("stop", "tool_calls"):
         if content:
