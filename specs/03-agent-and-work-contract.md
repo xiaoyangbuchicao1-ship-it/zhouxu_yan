@@ -123,10 +123,10 @@
 - **THEN** 智能体内核直接基于严格 Append-Only 的 `MessageLedger`（`system` + 锁定 `tools` + 历史 + 当轮尾追加消息）运行，彻底移除 `InMemoryMemory`、`TextPerception`、`ContextItem`、`context-inventory`、`active-skill-state` 每轮重写机制，以及 `deliver_response` 人工控制工具与 `DeliveryText` 状态机，全面回归 DeepSeek / OpenAI Responses / Anthropic Messages 原生文本流与原生工具调用；统一由 `prompt_policy` 单一真相源基于 `mode` + `tools` + `SkillRegistry` 生成一致系统提示词，确保 `chat` 模式不误弹“升级工作模式”。
 - **WHEN** 上下文持续增长
 - **THEN** 除第一道 `work` 论文收口防线（C8：`round_index >= 14` / 外部检索 `>= 20` / 实测 `input_tokens >= 110,000` 且外部检索 `>= 4`）外，配置第二道兜底压缩防线：无论模型标称窗口大小（含 1M 上下文），一旦上游实测 `input_tokens >= 165,000`（无实测值时按 `// 3` 折算）或触发预算硬限，立即执行 `ContextCompactor` 将旧历史**一次压透至 ~45,000 tokens**（传入真实 `workspace_files` 与已收口工具清单 `exhausted_tools`，强制写入 `[交接锚点]`，连同已激活 Skill ID、任务目标与最近 2 轮完整工具往返一并保留），并把压缩前/后 Token 与触发事件持久化到 `model_calls`；若模型在研究收口后仍尝试调用 `exhausted_tools` 内的外部检索工具，执行器返回专属 `research_converged` 提示而非误导性的 `tool_repeated`。
-- **WHEN** 启用 `csl-law-paper-generator` 的 `work` 模式运行在 `round_index < 14` 且 `context_tokens < 155,000` 时触及 `110,000` token 收口阈值，或 `anthropic_messages` 协议在 `max` 档由检索收口切换至分章写稿阶段
-- **THEN** `should_converge_to_writing` 不得提前封锁尚未调用过的三库核心检索工具（`information_card_search`、`dynamic_rag_search`、`search_cases`），收口时亦将未调用过的三库工具保留在可执行范围以确保 `three_corpus_checked` 完整通过；对于 `anthropic_messages` 协议下 `thinking_mode == "max"` 的写稿收口轮，内核主动通过 `thinking_override = "medium"` 切至中档思考并在收敛提示中明确禁止内部思考预演全文、仅首写 `ledger.md` 与第一章，消除长达数分钟的 `length` 截断黑洞并保住 5 分钟提示缓存窗口。
+- **WHEN** 启用 `csl-law-paper-generator` 的 `work` 模式运行在 `round_index < 14` 且 `context_tokens < 155,000` 时触及 `110,000` token 收口阈值，或具配置化上限/收敛降档策略的协议（如 `[protocol_policies.anthropic_messages]`）运行长程工作流
+- **THEN** `should_converge_to_writing` 不得提前封锁尚未调用过的三库核心检索工具（`information_card_search`、`dynamic_rag_search`、`search_cases`），收口时亦将未调用过的三库工具保留在可执行范围以确保 `three_corpus_checked` 完整通过；按 `[protocol_policies.*].max_work_thinking_mode`（`anthropic_messages` 封顶 `"high"`，收到 `xhigh`/`max` 主动映射至 `"high"`）与 `converged_max_thinking_mode`（进入写稿阶段切至 `"medium"`）主动降档思考深度，`thinking_override` 必须写入 `ExecutionState` 检查点并在恢复后延续，同时禁止内部思考预演全文，消除超 300s 击穿 5 分钟缓存 TTL 与 65536 `length` 截断黑洞。
 - **WHEN** 每一轮向模型发起调用或执行工具调用
-- **THEN** 内核计算当轮稳定前缀哈希 `prefix_hash` 并比对同 Run 上一轮检测是否发生非预期前缀失效（`prefix_invalidated`），并将每次模型尝试（含 TTFT、4 项 Token、命中率、前缀失效、压缩标记、脱敏上游错误）写入热账 `model_calls`、工具明细（含 `round_index`、脱敏入参/回执摘要与 `hit_count`）写入 `tool_calls`，Run 终态（`succeeded / failed / cancelled`）结算写入 `run_telemetry_summary`；彻底移除 `pause / pausing / steer / continue_run / queue` 残留调度状态机。
+- **THEN** 内核计算当轮稳定前缀哈希 `prefix_hash` 并比对同 Run 上一轮检测是否发生非预期前缀失效（`prefix_invalidated`），并将每次模型尝试（含 `purpose="main"|"compaction"`、TTFT、4 项 Token、命中率、前缀失效、压缩标记、脱敏上游错误）写入热账 `model_calls`、工具明细（含 `round_index`、脱敏入参/回执摘要与 `hit_count`）写入 `tool_calls`，Run 终态（`succeeded / failed / cancelled`）结算写入 `run_telemetry_summary`；彻底移除 `pause / pausing / steer / continue_run / queue` 残留调度状态机。
 
 ### Requirement C21: 三协议统一严格 Append-Only 缓存前缀、锁定工具表与缓存遥测
 - **WHEN** `Harness` 执行多轮 Run（涵盖 `deepseek_chat_completions`、`openai_responses`、`anthropic_messages`）
@@ -138,8 +138,15 @@
 - **WHEN** 任一模型适配器收到上游 `usage` 字段
 - **THEN** 归一化提取 `input_tokens`、`cached_tokens`、`cache_creation_tokens`、`uncached_input_tokens`、`output_tokens`、`total_tokens` 与 `cache_hit_ratio`，写入 `RunEvent.diagnostics["usage"]` 并记录结构化 `model_usage` 日志。
 
-### Requirement C23: OpenAI Responses 单工具串行协议收敛与模式升级遥测同步
-- **WHEN** 运行使用 `openai_responses` 协议且处于 `work` 模式并激活 `csl-law-paper-generator`
-- **THEN** 因部分中转/推理模型在单轮仅发出 1 次函数调用，`should_converge_to_writing` 在 `round_index >= 14` 且 `ext_calls >= 14`、或 `round_index >= 24`、或 `ext_calls >= 20`、或 `context_tokens >= 110,000` 且 `ext_calls >= 4` 时才触发写稿收口（其余协议仍维持原 `round_index >= 14` 口径不受影响）；请求载荷在带工具时显式声明 `parallel_tool_calls: true`，系统提示词仅针对 `openai_responses` 在 `work` 模式下追加串行批量修订（优先单次 `bash/python` 替换替代逐句多轮 `edit`）引导。
+### Requirement C23: OpenAI Responses 协议收敛、统一并发与模式升级遥测同步
+- **WHEN** 运行使用 `openai_responses` 协议且处于 `work` 模式并激活声明前置检索的写作技能
+- **THEN** 鉴于部分中转/推理模型在单轮可能仅发出 1 次函数调用，`should_converge_to_writing` 按 `defaults.toml` 的 `[protocol_policies.openai_responses]` 配置（`converge_round = 24`、`converge_ext_calls = 14`，兼容 `ext_calls >= 20` 或 `context_tokens >= 110,000` 且 `ext_calls >= 4`）触发写稿收口（其余协议按各自策略执行）；请求载荷带工具时显式声明 `parallel_tool_calls: true`，系统提示词与执行层严格遵循 `specs/06-model-physics-and-relay-contract.md` 的 M1 三层并发口径统一要求（鼓励批量并行只读检索、批量脚本修订优先于逐句多轮 `edit`，严禁再宣称“本协议单轮仅执行 1 次工具调用”）。
 - **WHEN** 同一 Run 从 `chat` 触发 `waiting_user` 后以 `work` 模式恢复执行
 - **THEN** 内核初始化遥测追踪时立即调用 `mark_run_running` 将 `run_telemetry_summary` 中的 `mode` 同步为最新模式并把 `status` 重置为 `running`（清空 `stop_reason` / `error_code` / `completed_at`），终态写入时同样覆盖 `mode` / `model_profile_id` / `protocol` / `thinking_mode`。
+
+### Requirement C24: 内核去硬编码与元数据/配置驱动纯洁度
+- **WHEN** `Harness`、`helpers`、`prompt_policy`、`compactor`、`loop_guard` 或 `delivery_gate` 执行收敛、预检工具保护、工作模式提示、截断恢复提示、工作区重复计数失效或交付产物门禁判定
+- **THEN** `backend/domains/agent/` 核心域严禁出现具体 `skill_id`（如 `csl-law-paper-generator`）、领域文件名（`paper.typ` / `ledger.md`）、具体编译工具名（`paper_compile`）或 `if protocol == "..."` 协议硬分支；全部领域规则统一从已激活 `SkillDescriptor.metadata`（`preflight_tools`、`required_tools`、`required_artifacts`、`convergence_hint`）读取，全部协议差异统一由 `defaults.toml` 的 `[protocol_policies.<protocol>]` 配置表（`Settings.protocol_policies`）声明驱动，长耗时工具超时由 `Settings.runtime.tool_timeouts` 映射。
+- **WHEN** 非只读工作区变更工具执行成功，或 `length` 截断触发粘性降档恢复
+- **THEN** `LoopGuard.invalidate_workspace_tools(tool_names)` 仅对调用方动态传入的检视与关联构建工具失效，不再写死 `"paper_compile"`；截断恢复提示依据当前是否开放写文件工具选择通用分段写入提示或简洁分点作答提示。
+- **补充引用**：三大模型运行物理特性、第三方中转站实测边界、只读工具受控并发、Anthropic 5 分钟缓存 TTL 主动防护、压缩边界安全切分与三协议论文真机门禁，统一以 `specs/06-model-physics-and-relay-contract.md`（Requirement M1~M5）为准。

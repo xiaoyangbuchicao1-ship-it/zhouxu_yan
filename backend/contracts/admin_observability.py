@@ -151,6 +151,7 @@ class AdminObservabilityRunsResponse(Contract):
 class MicroTraceModelCall(Contract):
     id: int
     attempt_index: int
+    purpose: str = "main"
     model_profile_id: str | None = None
     upstream_model_id: str | None = None
     protocol: str | None = None

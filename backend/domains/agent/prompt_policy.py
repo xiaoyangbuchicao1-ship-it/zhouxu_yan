@@ -49,19 +49,17 @@ def build_system_prompt(
     tool_names = {t.name for t in tools}
 
     if mode == "work":
+        proto_policy = settings.protocol_policies.get(protocol or "")
+        proto_hint = proto_policy.work_prompt_hint.strip() if proto_policy else ""
         sections.append(
-            "当前运行处于【工作模式（work）】：已完整开放工作区读写、沙箱执行与论文双端编译（PDF/Word）。"
+            "当前运行处于【工作模式（work）】：已完整开放工作区读写、沙箱执行与交付构建能力。"
             + (
-                "绑定材料原件及解析全文已挂载至只读目录 `inputs/*.md`，应优先使用 `read` 读取全文提取已有题目、作者、基金与引注，禁止修改 `inputs/` 或用 `read_material` 重复重读，也禁止向用户追问原稿已有字段。"
+                "绑定材料原件及解析全文已挂载至只读目录 `inputs/*.md`，应优先使用 `read` 读取全文提取已有标题、作者、基金与引注，禁止修改 `inputs/` 或用 `read_material` 重复重读，也禁止向用户追问原稿已有字段。"
                 if has_staged_inputs
                 else ""
             )
-            + "在写作/编译前应按技能规范完成法规、案例与文献建证，全部完成撰写并编译校验后再面向用户输出交付结论。"
-            + (
-                "本协议单轮仅执行 1 次工具调用：请先完成充分的法规、案例与文献检索（建议覆盖三库与关键核验）再动笔；撰稿与批量清理多处措辞/格式时，优先用单次脚本（bash/python）一次性完成全稿替换与自检，再单次编译，避免拆成十几轮逐句 edit。"
-                if protocol == "openai_responses"
-                else ""
-            )
+            + "在写入与构建前应按已激活技能规范完成依据核验，全部完成撰写并校验通过后再面向用户输出交付结论。"
+            + proto_hint
         )
     else:
         available_labels = [

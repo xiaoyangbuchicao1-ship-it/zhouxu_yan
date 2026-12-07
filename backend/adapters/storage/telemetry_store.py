@@ -116,6 +116,7 @@ class TelemetryStore:
         account_id: str | None = None,
         round_index: int,
         attempt_index: int = 1,
+        purpose: str = "main",
         model_profile_id: str | None = None,
         upstream_model_id: str | None = None,
         protocol: str | None = None,
@@ -147,13 +148,13 @@ class TelemetryStore:
             with self._lock, self._connection() as db:
                 db.execute(
                     "INSERT INTO model_calls("
-                    "ts, run_id, conversation_id, account_id, round_index, attempt_index, "
+                    "ts, run_id, conversation_id, account_id, round_index, attempt_index, purpose, "
                     "model_profile_id, upstream_model_id, protocol, thinking_mode, mode, status, "
                     "http_status, error_code, upstream_error_summary, input_tokens, cached_tokens, "
                     "cache_creation_tokens, output_tokens, hit_ratio, ttft_ms, duration_ms, "
                     "prefix_hash, prefix_invalidated, compaction_triggered, compacted_from_tokens, "
                     "compacted_to_tokens, finish_reason, created_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         time.time(),
                         run_id,
@@ -161,6 +162,7 @@ class TelemetryStore:
                         account_id,
                         round_index,
                         attempt_index,
+                        purpose or "main",
                         model_profile_id,
                         upstream_model_id,
                         protocol,

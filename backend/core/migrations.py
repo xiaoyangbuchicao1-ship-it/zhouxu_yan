@@ -93,6 +93,7 @@ def _h_0001_v2_observability_tables(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS model_calls ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, run_id TEXT NOT NULL, "
         "conversation_id TEXT, account_id TEXT, round_index INTEGER NOT NULL, attempt_index INTEGER NOT NULL DEFAULT 1, "
+        "purpose TEXT NOT NULL DEFAULT 'main', "
         "model_profile_id TEXT, upstream_model_id TEXT, protocol TEXT, thinking_mode TEXT, mode TEXT, "
         "status TEXT NOT NULL, http_status INTEGER, error_code TEXT, upstream_error_summary TEXT, "
         "input_tokens INTEGER, cached_tokens INTEGER, cache_creation_tokens INTEGER, output_tokens INTEGER, "
@@ -139,8 +140,15 @@ def _h_0001_v2_observability_tables(conn: sqlite3.Connection) -> None:
         conn.executemany("DELETE FROM run_checkpoints WHERE run_id=?", legacy_ids)
 
 
+def _h_0002_model_calls_purpose(conn: sqlite3.Connection) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(model_calls)").fetchall()}
+    if "purpose" not in cols:
+        conn.execute("ALTER TABLE model_calls ADD COLUMN purpose TEXT NOT NULL DEFAULT 'main'")
+
+
 HOT_MIGRATIONS: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
     ("0001_v2_observability_tables", _h_0001_v2_observability_tables),
+    ("0002_model_calls_purpose", _h_0002_model_calls_purpose),
 ]
 
 

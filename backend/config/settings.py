@@ -34,6 +34,7 @@ class RuntimeSettings(BaseModel):
     model_call_timeout_seconds: float | None = Field(default=None, gt=0)
     action_timeout_seconds: float | None = Field(default=None, gt=0)
     compile_timeout_seconds: float = Field(default=300.0, gt=0)
+    tool_timeouts: dict[str, float] = Field(default_factory=dict)
     run_store_path: str = Field(default="/var/lib/zhouxu/db/runs.sqlite3")
     tool_history_items: int = Field(default=4, ge=0)
     tool_history_chars: int = Field(default=3000, ge=0)
@@ -45,6 +46,14 @@ class RuntimeSettings(BaseModel):
 class GenerationMode(BaseModel):
     output_tokens: int = Field(gt=0)
     call_timeout_seconds: float = Field(gt=0)
+
+
+class ProtocolPolicy(BaseModel):
+    converge_round: int = Field(default=14, ge=1)
+    converge_ext_calls: int = Field(default=20, ge=1)
+    max_work_thinking_mode: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
+    converged_max_thinking_mode: Literal["none", "low", "medium", "high", "xhigh", "max"] | None = None
+    work_prompt_hint: str = ""
 
 
 class ModelSettings(BaseModel):
@@ -83,6 +92,7 @@ class ModelSettings(BaseModel):
 class ProgressSettings(BaseModel):
     enabled: bool = True
     labels: dict[str, str] = Field(default_factory=dict)
+    tool_stages: dict[str, str] = Field(default_factory=dict)
 
 
 class MaterialSettings(BaseModel):
@@ -286,6 +296,7 @@ class ExecutionSettings(BaseModel):
 class Settings(BaseModel):
     runtime: RuntimeSettings
     model: ModelSettings
+    protocol_policies: dict[str, ProtocolPolicy] = Field(default_factory=dict)
     context_policy: ContextPolicy = Field(default_factory=ContextPolicy)
     model_capabilities: dict[str, ModelCapabilities] = Field(default_factory=dict)
     deployment_limits: dict[str, DeploymentLimits] = Field(default_factory=dict)
@@ -361,6 +372,8 @@ def load_settings(path: Path | None = None) -> Settings:
             value = os.environ.get(env_name, "").strip()
             if value:
                 data.setdefault(section, {})[field_name] = converter(value)
+                if env_name == "ZHOUXU_COMPILE_TIMEOUT_SECONDS":
+                    data.setdefault("runtime", {}).setdefault("tool_timeouts", {})["paper_compile"] = float(value)
     with (BACKEND_ROOT / "config" / "model_capabilities.toml").open("rb") as stream:
         profiles = tomllib.load(stream)
     data.setdefault("model_capabilities", profiles["models"])

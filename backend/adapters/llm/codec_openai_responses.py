@@ -114,6 +114,8 @@ def build_responses_payload(model, request: ModuleRequest[ReasoningInput]) -> di
 
 
 def normalize_responses_output(data: dict[str, Any], error_fn) -> tuple[dict[str, Any], str, int | None]:
+    if isinstance(data.get("error"), dict):
+        raise error_fn(data)
     text: list[str] = []
     calls: list[dict[str, Any]] = []
     for item in data["output"]:

@@ -71,9 +71,12 @@ class LoopGuard:
     def is_looping(self) -> bool:
         return self._consecutive_count >= self.consecutive_limit
 
-    def invalidate_workspace_tools(self) -> None:
-        """文件被修改后清空既有 paper_compile / read 重复计数，避免误判死循环。"""
-        stale = [k for k in self.request_counts if json.loads(k)[0] in {"paper_compile", "read"}]
+    def invalidate_workspace_tools(self, tool_names: set[str] | frozenset[str] | list[str] | tuple[str, ...]) -> None:
+        """文件变更后清空调用方指定的只读检视与下游构建工具重复计数。"""
+        targets = set(tool_names)
+        if not targets:
+            return
+        stale = [k for k in self.request_counts if json.loads(k)[0] in targets]
         for key in stale:
             self.request_counts.pop(key, None)
             self.previous_results.pop(key, None)

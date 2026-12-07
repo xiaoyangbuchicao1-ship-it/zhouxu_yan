@@ -16,7 +16,6 @@ from backend.contracts.harness.execution import ExecutionState
 from backend.contracts.modules.loop import (
     DecisionProposal,
     LedgerMessage,
-    ReasoningInput,
     RunInput,
     RunResult,
     ToolSpec,
@@ -24,47 +23,26 @@ from backend.contracts.modules.loop import (
     resolve_tool_spec_for_mode,
 )
 from backend.contracts.ports import EventSink, ModelContinuationPort, StreamSink
-from backend.contracts.schemas.core import Error, ModuleRequest, PortError
+from backend.contracts.schemas.core import Error, PortError
 from backend.domains.agent.compactor import ContextCompactor, SOFT_COMPACT_TRIGGER_TOKENS
 from backend.domains.agent.control import RunControl, StopRequested
 from backend.domains.agent.helpers import (
-    EXTERNAL_RESEARCH_TOOLS, THREE_CORPUS_TOOLS, Halt, REQUEST_WORK_MODE_TOOL,
-    mode_upgrade_request_spec, rebuild_active_skills, recover_pending_writes,
-    resolve_convergence_context_tokens, resolve_module_timeout,
-    restore_loop_guard_from_ledger, should_converge_to_writing, step_down_thinking_mode,
+    Halt, REQUEST_WORK_MODE_TOOL, clamp_thinking_mode, convergence_directive,
+    mode_upgrade_request_spec, rebuild_active_skills, resolve_convergence_context_tokens,
+    should_converge_to_writing, step_down_thinking_mode,
 )
-from backend.domains.agent.ledger import (
-    MessageLedger,
-    format_user_turn_message,
-    prefix_digest,
-)
+from backend.domains.agent.ledger import MessageLedger, prefix_digest
 from backend.domains.agent.policies.delivery_gate import delivery_tool_gaps, missing_paper_artifacts
 from backend.domains.agent.policies.loop_guard import LoopGuard
 from backend.domains.agent.policies.material_stager import stage_materials_to_workspace
 from backend.domains.agent.policies.progress import ProgressProjector
 from backend.domains.agent.prompt_policy import build_system_prompt
+from backend.domains.agent.round_runner import decide_round_with_retries, initialize_run_ledger
 from backend.domains.agent.run_telemetry import RunTelemetryTracker
 from backend.domains.agent.tool_runner import execute_action_batch
 from backend.domains.workspace.stream import sanitize_public_text
 
 logger = logging.getLogger(__name__)
-
-
-def _material_summaries_from_candidates(candidates: list) -> list[dict]:
-    summaries: list[dict] = []
-    for item in candidates or []:
-        body = getattr(item, "body", None) if not isinstance(item, dict) else item.get("body", item)
-        if isinstance(body, dict):
-            summaries.append({k: v for k, v in body.items() if k in {"material_id", "name", "status", "read_hint", "units", "coverage"}})
-    return summaries
-
-
-def _history_messages(history: list | None) -> list[LedgerMessage]:
-    out: list[LedgerMessage] = []
-    for h in history or []:
-        if isinstance(h, dict) and h.get("role") in {"user", "assistant"}:
-            out.append(LedgerMessage(role=h["role"], content=str(h.get("content") or ""), origin_run_id=h.get("run_id")))
-    return out
 
 
 class Harness:
@@ -135,6 +113,7 @@ class Harness:
         active_skills = rebuild_active_skills(saved, retained_results, mode=value.mode or "chat")
         compaction_count = saved.context_compaction_count
         last_prefix_hash, last_prefix_len, last_input_tokens = saved.last_prefix_hash, saved.last_prefix_len, saved.last_input_tokens
+        thinking_override: str | None = saved.thinking_override
         continuation = self.model_context if isinstance(self.model_context, ModelContinuationPort) else None
         projector = ProgressProjector(self.settings, self.streams, run_id)
         loop_guard = LoopGuard(consecutive_limit=self.settings.context_policy.repeated_tool_limit)
@@ -180,6 +159,7 @@ class Harness:
                 workspace_baseline=saved.workspace_baseline,
                 workspace_baseline_origin=saved.workspace_baseline_origin,
                 artifacts=current_artifacts(completed),
+                thinking_override=thinking_override,
                 model_continuation=continuation.export_run_state(run_id) if continuation else {},
             ).model_dump(mode="json")
 
@@ -263,49 +243,27 @@ class Harness:
                 active_skills=active_skills, has_staged_inputs=bool(staged_inputs), protocol=tracker.protocol,
             )
 
-            # 初始化 Append-Only 消息账本
-            if saved.messages:
-                ledger = MessageLedger(messages=[LedgerMessage.model_validate(m) for m in saved.messages], compacted_count=compaction_count)
-                if ledger.messages and ledger.messages[-1].role == "assistant" and ledger.messages[-1].tool_calls:
-                    for tc in ledger.messages[-1].tool_calls:
-                        ledger.append(
-                            LedgerMessage(
-                                role="tool", tool_call_id=tc["id"], tool_name=tc["function"]["name"],
-                                origin_run_id=run_id, content=json.dumps({"status": "answered", "user_answers": value.facts.get("user_answers") or {}}, ensure_ascii=False),
-                            )
-                        )
-                elif value.facts.get("user_answers"):
-                    ledger.append(
-                        LedgerMessage(
-                            role="user", name="latest_user_response", origin_run_id=run_id,
-                            content=json.dumps({"latest_user_response": value.facts["user_answers"]}, ensure_ascii=False),
-                        )
-                    )
-            else:
-                for hm in _history_messages(history):
-                    ledger.append(hm)
-                primary_u, ans_u = format_user_turn_message(
-                    text=value.text, facts=value.facts, constraints=value.constraints,
-                    staged_inputs=staged_inputs, material_summaries=_material_summaries_from_candidates(material_candidates),
-                    run_id=run_id,
-                )
-                ledger.append(primary_u)
-                if ans_u is not None:
-                    ledger.append(ans_u)
-
-            await recover_pending_writes(
-                messages=ledger.messages, retained_results=retained_results,
-                execution_tools=self.execution_tools, run_id=run_id,
-                account_id=account_id, conversation_id=conv_id_or_sess,
+            # 初始化 Append-Only 消息账本并收口协议工作档位上限
+            ledger = await initialize_run_ledger(
+                saved=saved, compaction_count=compaction_count, history=history, value=value,
+                staged_inputs=staged_inputs, material_candidates=material_candidates,
+                retained_results=retained_results, execution_tools=self.execution_tools,
+                loop_guard=loop_guard, run_id=run_id, account_id=account_id, conv_id_or_sess=conv_id_or_sess,
             )
-            restore_loop_guard_from_ledger(loop_guard, ledger.messages, retained_results)
 
             compactor = ContextCompactor(self.model, self.settings)
             budget = self.model_context.context_budget()
             exhausted_tools: set[str] = set()
             active_max_rounds = self.settings.runtime.work_max_rounds if value.mode == "work" else self.settings.runtime.max_rounds
             convergence_triggered = finalizing = False
-            thinking_override: str | None = None
+            if value.mode == "work":
+                pol = self.settings.protocol_policies.get(tracker.protocol or "")
+                capped = clamp_thinking_mode(
+                    thinking_override or value.thinking_mode or self.settings.model.thinking_mode,
+                    max_mode=pol.max_work_thinking_mode if pol else None,
+                )
+                if capped:
+                    thinking_override = capped
             gate_retries = length_recoveries = stagnant_rounds = 0
             clarification_redirected = not any(isinstance(a, dict) and "answers" in a for a in (value.facts.get("user_answers") or {}).values())
             selected_skill_id = (value.facts or {}).get("skill_id")
@@ -322,17 +280,21 @@ class Harness:
                     last_input_tokens = int(actual_fn(run_id))
                 effective_tokens = resolve_convergence_context_tokens(last_input_tokens, est_tokens)
 
-                # 第一道防线：work 模式论文检索主动收口（三库全检保护 + Anthropic max 防 8 分钟写稿思考黑洞）
+                # 第一道防线：work 模式检索主动收口（纯由激活 Skill 元数据与 ProtocolPolicy 配置驱动）
                 avail_names = {t.name for t in available_tools}
                 if not convergence_triggered and should_converge_to_writing(
-                    mode=value.mode, round_index=round_index, max_rounds=active_max_rounds,
+                    mode=value.mode, round_index=round_index, max_rounds=active_max_rounds, settings=self.settings,
                     active_skills=active_skills, tool_counts=tool_counts, context_tokens=effective_tokens, protocol=tracker.protocol, available_tools=avail_names,
                 ):
-                    exhausted_tools.update((EXTERNAL_RESEARCH_TOOLS & avail_names) - {t for t in THREE_CORPUS_TOOLS if tool_counts.get(t, 0) == 0})
+                    to_close, policy_override, conv_msg = convergence_directive(
+                        self.settings, active_skills=active_skills, available_tools=avail_names,
+                        tool_counts=tool_counts, protocol=tracker.protocol, current_thinking=thinking_override or value.thinking_mode,
+                    )
+                    exhausted_tools.update(to_close)
                     convergence_triggered = True
-                    if tracker.protocol == "anthropic_messages" and (thinking_override or value.thinking_mode) == "max":
-                        thinking_override = "medium"
-                    ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="检索阶段已收口；工作区 inputs/ 原稿与已核验依据均已就绪。严禁在内部思考中预演全文或单次写入整篇论文；请本轮仅先调用 write 写入轻量 ledger.md 与 paper.typ 的导语与第一章（约 3500~5000 字），后续按节 write(..., append=true) 续写后再调用 paper_compile 编译生成 PDF 与 Word。"))
+                    if policy_override:
+                        thinking_override = policy_override
+                    ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content=conv_msg))
 
                 # 第二道防线：165K 软顶或超 warning 触发一次压透至 ~45K 的深度压缩
                 compacted_this_round = False
@@ -343,6 +305,7 @@ class Harness:
                         ledger=ledger, run_id=run_id, system_prompt=system_prompt, tools=available_tools, active_skills=active_skills,
                         current_tokens=effective_tokens or est_tokens, exhausted_tools=exhausted_tools,
                         workspace_files=[str(a.get("relative_path") or a.get("name")) for a in current_artifacts(True) if isinstance(a, dict) and (a.get("relative_path") or a.get("name"))],
+                        remaining=max(0.0, deadline - perf_counter()), tracker=tracker, round_index=display_round,
                     )
                     compacted_this_round = True
                     compaction_count = ledger.compacted_count
@@ -364,78 +327,18 @@ class Harness:
                 projector.emit("model_processing" if display_round == 1 else "synthesizing", "理解问题并规划步骤" if display_round == 1 else "分析已查依据并推进交付", round_no=display_round)
 
                 # 单轮最多 5 次可重试，每次尝试全量写入 model_calls
-                proposal: DecisionProposal | None = None
-                for attempt_idx in range(1, self.settings.runtime.model_retries + 2):
-                    guard()
-                    if self.streams is not None:
-                        self.streams.emit_stream(StreamEvent(type="answer", run_id=run_id, text=""))
-
-                    async def _on_delta(text: str) -> None:
-                        if self.streams is not None and text:
-                            self.streams.emit_stream(StreamEvent(type="delta", run_id=run_id, text=text))
-
-                    req = ModuleRequest(
-                        run_id=run_id, call_id=uuid4().hex,
-                        context={"mode": value.mode, "conversation_id": conversation_id or session_id},
-                        input=ReasoningInput(
-                            run_id=run_id, system_prompt=system_prompt, messages=list(ledger.messages),
-                            tools=available_tools if not is_final_round else [], purpose=purpose, mode=value.mode, thinking_override=thinking_override,
-                        ),
-                    )
-                    call_began = perf_counter()
-                    try:
-                        decide_fn = getattr(self.model, "decide_stream", None)
-                        op = decide_fn(req, _on_delta) if callable(decide_fn) else self.model.decide(req)
-                        t_timeout = resolve_module_timeout(self.settings, "reasoning", req.input, mode=value.mode, remaining=deadline - perf_counter(), thinking_mode=thinking_override or value.thinking_mode)
-                        proposal = await asyncio.wait_for(control.read(op), timeout=t_timeout)
-                        usage_snap = getattr(self.model_context, "last_usage", lambda _r: None)(run_id) or {}
-                        new_in = tracker.record_model_success(
-                            round_index=display_round, attempt_index=attempt_idx, usage_snap=usage_snap,
-                            status="incomplete" if proposal.incomplete else "ok",
-                            duration_ms=int((perf_counter() - call_began) * 1000),
-                            prefix_hash=curr_hash, prefix_invalidated=prefix_invalidated,
-                            compaction_triggered=compacted_this_round, compacted_from_tokens=comp_from,
-                            compacted_to_tokens=comp_to,
-                            finish_reason=proposal.finish_reason or ("tool_calls" if proposal.kind == "action" else "stop"),
-                        )
-                        if new_in is not None:
-                            last_input_tokens = new_in
-                        if proposal.incomplete and proposal.finish_reason in {"model_invalid_response", "model_unavailable"} and attempt_idx <= self.settings.runtime.model_retries:
-                            if proposal.answer:
-                                last_answer = proposal.answer
-                            tracker.retry_cnt += 1
-                            logger.warning("model_incomplete_retry run=%s reason=%s attempt=%s/%s", run_id, proposal.finish_reason, attempt_idx, self.settings.runtime.model_retries + 1)
-                            await asyncio.sleep(self.settings.runtime.model_retry_backoff_seconds * attempt_idx)
-                            continue
-                        last_prefix_hash, last_prefix_len = curr_hash, curr_len
-                        break
-                    except PortError as exc:
-                        tracker.record_model_failure(
-                            round_index=display_round, attempt_index=attempt_idx,
-                            http_status=exc.detail.get("http_status"), error_code=exc.error.code,
-                            upstream_error_summary=exc.detail.get("upstream_message") or exc.error.message,
-                            duration_ms=int((perf_counter() - call_began) * 1000),
-                            prefix_hash=curr_hash, prefix_invalidated=prefix_invalidated,
-                            compaction_triggered=compacted_this_round, compacted_from_tokens=comp_from, compacted_to_tokens=comp_to,
-                        )
-                        if not exc.error.retryable or attempt_idx > self.settings.runtime.model_retries:
-                            raise Halt("failed", exc.error) from None
-                        tracker.retry_cnt += 1
-                        logger.warning("model_retry run=%s code=%s attempt=%s/%s", run_id, exc.error.code, attempt_idx, self.settings.runtime.model_retries)
-                        await asyncio.sleep(self.settings.runtime.model_retry_backoff_seconds * attempt_idx)
-                    except TimeoutError:
-                        tracker.record_model_failure(
-                            round_index=display_round, attempt_index=attempt_idx, http_status=None,
-                            error_code="timeout", upstream_error_summary="model call timed out",
-                            duration_ms=int((perf_counter() - call_began) * 1000),
-                            prefix_hash=curr_hash, prefix_invalidated=prefix_invalidated,
-                        )
-                        if attempt_idx > self.settings.runtime.model_retries:
-                            raise Halt("failed", self.settings.error("timeout")) from None
-                        tracker.retry_cnt += 1
-                        await asyncio.sleep(self.settings.runtime.model_retry_backoff_seconds * attempt_idx)
-
-                assert proposal is not None
+                proposal, last_input_tokens, last_answer, last_prefix_hash, last_prefix_len = await decide_round_with_retries(
+                    model=self.model, model_context=self.model_context, settings=self.settings,
+                    streams=self.streams, control=control, tracker=tracker, guard=guard,
+                    run_id=run_id, session_id=session_id, conversation_id=conversation_id, mode=value.mode,
+                    system_prompt=system_prompt, messages=ledger.messages,
+                    tools=available_tools if not is_final_round else [], purpose=purpose,
+                    thinking_mode=value.thinking_mode, thinking_override=thinking_override,
+                    display_round=display_round, deadline=deadline, curr_hash=curr_hash, curr_len=curr_len,
+                    prefix_invalidated=prefix_invalidated, compacted_this_round=compacted_this_round,
+                    comp_from=comp_from, comp_to=comp_to, last_answer=last_answer,
+                    last_input_tokens=last_input_tokens, last_prefix_hash=last_prefix_hash, last_prefix_len=last_prefix_len,
+                )
                 tracker.round_durations_ms.append(int((perf_counter() - round_started) * 1000))
                 completed_units = display_round
 
@@ -447,7 +350,8 @@ class Harness:
                         thinking_override = step_down_thinking_mode(thinking_override or value.thinking_mode)
                         if proposal.answer:
                             ledger.append(LedgerMessage(role="assistant", content=proposal.answer, origin_run_id=run_id))
-                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="单次输出或内部思考过长导致截断。严禁在内部思考中预演全文；请立即调用 write(..., append=true) 仅续写当前 1 节正文（约 3500~5000 字），分段完成后再编译。"))
+                        len_tip = "严禁在内部思考中预演全文；请立即调用 write(..., append=true) 仅续写当前 1 节正文（约 3500~5000 字），分段完成后再构建交付。" if "write" in avail_names else "请精简内部思考、不要反复推演或展开长列表，直接分点给出简明完整的最终答复。"
+                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content=f"单次输出或内部思考过长导致截断。{len_tip}"))
                         continue
                     return finish("failed", answer=proposal.answer, error=self.settings.error("model_output_incomplete"))
 
@@ -476,7 +380,7 @@ class Harness:
                             raise Halt("failed", self.settings.error("deliverable_missing", retryable=True))
                         gate_retries += 1
                         ledger.append(LedgerMessage(role="assistant", content=proposal.answer, origin_run_id=run_id))
-                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content=f"交付前尚缺：{', '.join(gaps + missing_files)}。严禁停下等待用户确认默认设置；请立即调用所需检索、write 写入或 paper_compile 编译生成文件。"))
+                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content=f"交付前尚缺：{', '.join(gaps + missing_files)}。严禁停下等待用户确认默认设置；请立即调用可用工具补齐缺失步骤或文件后再交付。"))
                         await save_cp()
                         continue
                     ledger.append(LedgerMessage(role="assistant", content=proposal.answer, origin_run_id=run_id))
@@ -513,7 +417,7 @@ class Harness:
                     if value.mode == "work" and stalled_ro and any(not t.read_only for t in available_tools):
                         exhausted_tools.update(stalled_ro)
                         stagnant_rounds = 0
-                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="只读检索工具已收口。请立即基于已核实依据与 inputs/ 原稿，调用 write 撰写或追加 .typ 源稿并调用 paper_compile 编译生成 PDF 与 Word。"))
+                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="只读检索工具已收口。请立即基于已核实依据与工作区输入，调用写入及后续构建工具完成最终交付。"))
                     else:
                         finalizing = True
                 elif repeated_ids:

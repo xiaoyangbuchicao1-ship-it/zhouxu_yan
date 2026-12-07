@@ -79,6 +79,10 @@ async def stream_decide(
                 except json.JSONDecodeError as exc:
                     logger.debug("stream delta JSON ignored: %s", exc)
                     continue
+                if isinstance(data.get("error"), dict):
+                    from backend.adapters.llm.deepseek import stream_error_port_error
+
+                    raise stream_error_port_error(model.settings, data, provider_tag="chat")
                 if first_frame_ms is None:
                     first_frame_ms = round((perf_counter() - began) * 1000, 1)
                 usage = data.get("usage")
@@ -115,6 +119,10 @@ async def stream_decide(
                         function.get("arguments") or ""
                     )
         if plain_response is not None:
+            if isinstance(plain_response.get("error"), dict):
+                from backend.adapters.llm.deepseek import stream_error_port_error
+
+                raise stream_error_port_error(model.settings, plain_response, provider_tag="chat")
             data = plain_response
             usage = data.get("usage")
             if isinstance(usage, dict) and usage:

@@ -41,7 +41,11 @@ async function launchBrowser(chromium) {
   }
 }
 
-const { chromium } = await loadPlaywright();
+const pwMod = await loadPlaywright();
+const chromium = pwMod.chromium ?? pwMod.default?.chromium;
+if (!chromium) {
+  throw new Error("Playwright module does not export chromium");
+}
 const browser = await launchBrowser(chromium);
 const viewports = [
   { name: "desktop", width: 1440, height: 900 },

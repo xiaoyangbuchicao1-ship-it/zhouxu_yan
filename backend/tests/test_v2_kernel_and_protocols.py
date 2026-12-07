@@ -557,7 +557,7 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         guard.note(compile_req, compile_err)
         self.assertTrue(guard.is_repeated_request(compile_req, reuse_identical=False, limit=2))
         self.assertTrue(hasattr(guard, "invalidate_workspace_tools"))
-        guard.invalidate_workspace_tools()
+        guard.invalidate_workspace_tools({"paper_compile", "read"})
         self.assertFalse(guard.is_repeated_request(compile_req, reuse_identical=False, limit=2))
 
         # Bug 3: WebSearchTool trims long English title query to <= 128 chars instead of web_invalid_query
@@ -956,8 +956,181 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
             run_id="run_ant_conv",
         )
         self.assertEqual(res.status, "succeeded")
-        # Turn 1 & Turn 2 keep original max (None override); Turn 3 after convergence proactively uses "medium" BEFORE any length crash!
-        self.assertEqual([r.input.thinking_override for r in seen_requests[:3]], [None, None, "medium"])
+        # Turn 1 & Turn 2 cap anthropic_messages work tier at "high"; Turn 3 after convergence proactively steps to "medium"
+        self.assertEqual([r.input.thinking_override for r in seen_requests[:3]], ["high", "high", "medium"])
         conv_msg = str(seen_requests[2].input.messages[-1].content)
         self.assertIn("导语与第一章", conv_msg)
         self.assertNotIn("完整 .typ 源稿", conv_msg)
+
+    async def test_12_agent_domain_purity_and_declarative_skill_protocol_policies(self) -> None:
+        from backend.domains.agent.action import RegisteredAction
+        from backend.domains.agent.helpers import build_delivery_check, should_converge_to_writing
+        from backend.domains.agent.kernel import Harness
+        from backend.domains.agent.policies.delivery_gate import missing_paper_artifacts
+        from backend.domains.agent.prompt_policy import build_system_prompt
+        from backend.skills.registry import SkillDescriptor, SkillRegistry
+
+        # 1. Static purity gate: core agent modules contain zero domain skill/file/protocol literals
+        agent_root = Path(__file__).resolve().parents[1] / "domains" / "agent"
+        target_files = [
+            agent_root / "kernel.py",
+            agent_root / "helpers.py",
+            agent_root / "compactor.py",
+            agent_root / "prompt_policy.py",
+            agent_root / "tool_runner.py",
+            agent_root / "policies" / "loop_guard.py",
+            agent_root / "policies" / "delivery_gate.py",
+        ]
+        forbidden = (
+            "csl-law-paper-generator",
+            "THREE_CORPUS_TOOLS",
+            "paper.typ",
+            "ledger.md",
+            "paper_compile",
+            "anthropic_messages",
+            "openai_responses",
+            "deepseek_chat_completions",
+        )
+        leaks: list[str] = []
+        for path in target_files:
+            text = path.read_text("utf-8")
+            for term in forbidden:
+                if term in text:
+                    leaks.append(f"{path.name}: {term}")
+        self.assertEqual(leaks, [], f"Hardcoded domain/protocol leaks remain: {leaks}")
+
+        # 2. Declarative ProtocolPolicy table loaded from settings / defaults.toml
+        settings = load_settings().model_copy(deep=True)
+        self.assertTrue(hasattr(settings, "protocol_policies"))
+        self.assertEqual(settings.protocol_policies["anthropic_messages"].converged_max_thinking_mode, "medium")
+        self.assertEqual(settings.protocol_policies["openai_responses"].converge_round, 24)
+        self.assertEqual(settings.protocol_policies["openai_responses"].converge_ext_calls, 14)
+        self.assertTrue(settings.protocol_policies["openai_responses"].work_prompt_hint)
+
+        # Custom protocol policy drives prompt, convergence threshold, AND converged_max_thinking_mode without touching kernel code
+        from backend.config.settings import ProtocolPolicy
+
+        settings.protocol_policies["custom_proto"] = ProtocolPolicy(
+            converge_round=24,
+            converge_ext_calls=14,
+            converged_max_thinking_mode="low",
+            work_prompt_hint="自定义协议提示：请单次完成修改。",
+        )
+        custom_prompt = build_system_prompt(settings, mode="work", tools=[], protocol="custom_proto")
+        self.assertIn("自定义协议提示：请单次完成修改。", custom_prompt)
+        self.assertFalse(
+            should_converge_to_writing(
+                mode="work",
+                round_index=14,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"information_card_search": 2, "dynamic_rag_search": 2, "search_cases": 2, "web_search": 2},
+                protocol="custom_proto",
+                settings=settings,
+            )
+        )
+
+        # 3. Custom synthetic Skill metadata drives preflight protection & required_artifacts generically
+        custom_reg = SkillRegistry(
+            {
+                "custom-audit": SkillDescriptor(
+                    name="custom-audit",
+                    description="审计技能",
+                    path=Path("SKILL.md"),
+                    version="1.0",
+                    metadata={
+                        "requires_work_mode": True,
+                        "preflight_tools": ["audit_law", "audit_case"],
+                        "required_tools": ["write", "audit_build"],
+                        "required_artifacts": [".xlsx"],
+                        "convergence_hint": "审计收口：请写入台账并生成 audit.xlsx。",
+                    },
+                    mode_scope="work",
+                )
+            }
+        )
+        custom_avail = {"audit_law", "audit_case", "write", "audit_build"}
+        self.assertFalse(
+            should_converge_to_writing(
+                mode="work",
+                round_index=4,
+                max_rounds=80,
+                active_skills=[{"skill_id": "custom-audit"}],
+                tool_counts={"audit_law": 5},
+                context_tokens=120_000,
+                available_tools=custom_avail,
+                registry=custom_reg,
+            )
+        )
+        self.assertTrue(
+            should_converge_to_writing(
+                mode="work",
+                round_index=4,
+                max_rounds=80,
+                active_skills=[{"skill_id": "custom-audit"}],
+                tool_counts={"audit_law": 3, "audit_case": 2},
+                context_tokens=120_000,
+                available_tools=custom_avail,
+                registry=custom_reg,
+            )
+        )
+        self.assertEqual(
+            missing_paper_artifacts([{"skill_id": "custom-audit"}], [{"name": "note.txt", "size_bytes": 100}], registry=custom_reg),
+            [".xlsx"],
+        )
+        self.assertEqual(
+            build_delivery_check(
+                [{"skill_id": "custom-audit"}],
+                {"audit_law": 1, "audit_case": 1},
+                [{"name": "audit.xlsx", "size_bytes": 500}],
+                custom_avail,
+                registry=custom_reg,
+            ),
+            {"paper_pdf_ok": False, "paper_docx_ok": False, "three_corpus_checked": True},
+        )
+
+        # 4. Readonly/chat length recovery adapts prompt without mentioning write(..., append=true)
+        ro_prompts: list[str] = []
+
+        class _ChatLengthModel:
+            def __init__(self):
+                self.turn = 0
+
+            def context_budget(self):
+                return RequestBudget(
+                    model_id="deepseek-v4-pro", purpose="main", raw_tokens=131_072,
+                    effective_tokens=131_072, input_limit=131_072, output_reserved=32_768,
+                    safety_tokens=6_554, hard=91_750, target=85_196, warning=91_750,
+                    low=78_643, counting_method="utf8_upper_bound_estimate",
+                )
+
+            def estimate_context(self, system_prompt, messages, tools, *, run_id, mode=None, purpose="main"):
+                return RequestEstimate(tokens=1000, method="utf8_upper_bound_estimate")
+
+            def supports_images(self) -> bool:
+                return False
+
+            def allocate_tool_context(self, used_tokens, call_count, image_count=0):
+                return {"tokens": 4000, "chars": 4000}
+
+            def last_input_tokens(self, run_id: str) -> int:
+                return 0
+
+            async def decide(self, request):
+                self.turn += 1
+                ro_prompts.append(str(request.input.messages[-1].content))
+                if self.turn == 1:
+                    return DecisionProposal(kind="answer", answer="", incomplete=True, finish_reason="length")
+                return DecisionProposal(kind="answer", answer="精简结论如下。", finish_reason="stop")
+
+        ro_harness = Harness(
+            model=_ChatLengthModel(),
+            action=RegisteredAction({}, settings),
+            settings=settings,
+            tools=[],
+            events=MemoryEventSink(),
+        )
+        ro_res = await ro_harness.run(RunInput(text="简要分析", mode="chat", thinking_mode="max"), run_id="run_ro_len")
+        self.assertEqual(ro_res.status, "succeeded")
+        self.assertNotIn("write(", ro_prompts[-1])
+        self.assertNotIn("paper", ro_prompts[-1].lower())

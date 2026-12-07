@@ -20,10 +20,9 @@ from backend.adapters.llm.deepseek import (
     DeepSeekModel,
     _async_error_body,
     _sync_error_body,
-    _upstream_message,
     extract_usage_metrics,
-    is_quota_or_balance_error,
     log_model_usage,
+    stream_error_port_error,
     upstream_status_error,
 )
 from backend.adapters.llm.endpoint_policy import EndpointPolicyError
@@ -261,6 +260,8 @@ class NativeProtocolModel(DeepSeekModel):
                 lines.append(line[5:].lstrip())
             elif line.startswith(":") or line.startswith(("event:", "id:", "retry:")):
                 continue
+            elif not lines and line.lstrip().startswith("{"):
+                yield json.loads(line)
             else:
                 raise ValueError("invalid_sse_line")
         if lines:
@@ -350,19 +351,7 @@ class OpenAIResponsesModel(NativeProtocolModel):
         return [deepcopy(item) for item in data["output"] if item.get("type") in {"reasoning", "function_call", "message"}]
 
     def _response_error(self, payload: dict) -> PortError:
-        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-        if not err and isinstance(payload.get("response"), dict):
-            nested = payload["response"].get("error")
-            err = nested if isinstance(nested, dict) else {}
-        raw = json.dumps({"error": err} if err else payload, ensure_ascii=False)
-        err_code = str(err.get("code") or err.get("type") or "").lower()
-        detail = _upstream_message(raw) or raw[:240]
-        info = {"upstream_message": f"responses_stream_error({err_code or 'unknown'}): {detail}"[:300]}
-        if is_quota_or_balance_error(429, raw):
-            return PortError(self.settings.error("model_quota_exhausted"), info)
-        if err_code in {"server_error", "rate_limit_exceeded", "api_error", "timeout", "upstream_error"} or "overload" in err_code or "stream" in detail.lower() or "upstream" in detail.lower():
-            return PortError(self.settings.error("model_unavailable", retryable=True), info)
-        return PortError(self.settings.error("model_invalid_response", retryable=True), info)
+        return stream_error_port_error(self.settings, payload, provider_tag="responses")
 
     def _normalize_response(self, request, data):
         return normalize_responses_output(data, self._response_error)
@@ -371,8 +360,8 @@ class OpenAIResponsesModel(NativeProtocolModel):
         return {**super()._stream_state(request), "items": {}, "response": None}
 
     def _consume_event(self, state, event):
-        kind = event["type"]
-        if kind in {"error", "response.failed"}:
+        kind = event.get("type")
+        if kind in {"error", "response.failed"} or (not kind and isinstance(event.get("error"), dict)):
             raise self._response_error(event)
         if kind == "response.output_item.added":
             state["items"][event["output_index"]] = deepcopy(event["item"])

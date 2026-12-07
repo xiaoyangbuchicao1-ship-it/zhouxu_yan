@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
 from uuid import uuid4
 
+from backend.config.settings import Settings, load_settings
 from backend.contracts.harness.execution import ExecutionState
 from backend.contracts.modules.loop import ActionRequest, ActionResult, LedgerMessage, ToolSpec
 from backend.contracts.schemas.core import Error, ModuleRequest
+from backend.skills.registry import SkillNotFound, SkillRegistry, default_skill_registry
 
 EXTERNAL_RESEARCH_TOOLS = frozenset({
     "dynamic_rag_search",
@@ -22,7 +25,6 @@ EXTERNAL_RESEARCH_TOOLS = frozenset({
     "read_material",
     "search_material",
 })
-THREE_CORPUS_TOOLS = frozenset({"information_card_search", "dynamic_rag_search", "search_cases"})
 
 
 class Halt(Exception):
@@ -65,7 +67,7 @@ def step_title(name: str, arguments: dict) -> str:
     if name in {"write", "edit", "read"}:
         tag = " (append)" if name == "write" and arguments.get("append") else ""
         return f"{name}: {arguments.get('path', '')}{tag}"
-    if name == "paper_compile":
+    if "source_path" in arguments:
         return f"{name}: {arguments.get('source_path', '')}"
     query = arguments.get("query")
     if isinstance(query, str) and query.strip():
@@ -171,6 +173,21 @@ def restore_loop_guard_from_ledger(loop_guard, messages: list[LedgerMessage], re
                     loop_guard.note(req, res)
 
 
+_THINKING_TIER_ORDER = ("none", "low", "medium", "high", "xhigh", "max")
+
+
+def clamp_thinking_mode(current: str | None, *, max_mode: str | None) -> str | None:
+    """若 current 高于 max_mode，返回收口后的目标档位；否则返回 None。"""
+    if not current or not max_mode:
+        return None
+    cur_l = current.strip().lower()
+    cap_l = max_mode.strip().lower()
+    if cur_l in _THINKING_TIER_ORDER and cap_l in _THINKING_TIER_ORDER:
+        if _THINKING_TIER_ORDER.index(cur_l) > _THINKING_TIER_ORDER.index(cap_l):
+            return cap_l
+    return None
+
+
 def step_down_thinking_mode(current: str | None) -> str:
     tier = (current or "").strip().lower()
     if tier in {"max", "xhigh", "high"}:
@@ -186,9 +203,9 @@ def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, re
         cap = settings.runtime.model_call_timeout_seconds or timeout
         timeout = min(cap, max(mode_timeout, 300.0 if mode == "work" else mode_timeout))
     elif name == "action":
-        tool_name = getattr(payload, "tool_name", None)
-        if tool_name == "paper_compile":
-            timeout = settings.runtime.compile_timeout_seconds
+        tool_name = str(getattr(payload, "tool_name", "") or "")
+        if tool_name in settings.runtime.tool_timeouts:
+            timeout = settings.runtime.tool_timeouts[tool_name]
         elif tool_name == "bash":
             args = getattr(payload, "arguments", None)
             req_t = args.get("timeout_seconds") if isinstance(args, dict) else None
@@ -223,6 +240,36 @@ def resolve_convergence_context_tokens(last_input_tokens: int, estimated_utf8_to
     return max(0, int(estimated_utf8_tokens or 0) // 3)
 
 
+@lru_cache(maxsize=1)
+def _default_settings() -> Settings:
+    return load_settings()
+
+
+def _skill_policies(active_skills: list[dict], *, registry: SkillRegistry | None = None) -> tuple[set[str], set[str], list[str], str]:
+    reg = registry or default_skill_registry()
+    preflight: set[str] = set()
+    required: set[str] = set()
+    artifacts: list[str] = []
+    hints: list[str] = []
+    for item in active_skills:
+        sid = item.get("skill_id") if isinstance(item, dict) else None
+        if not isinstance(sid, str) or not sid.strip():
+            continue
+        try:
+            meta = reg.descriptor(sid.strip()).metadata
+        except SkillNotFound:  # cleanup: custom or uninstalled skill keeps safe defaults
+            meta = {}
+        preflight.update(t for t in (meta.get("preflight_tools") or []) if isinstance(t, str))
+        required.update(t for t in (meta.get("required_tools") or []) if isinstance(t, str))
+        for ext in meta.get("required_artifacts") or []:
+            if isinstance(ext, str) and ext.lower() not in artifacts:
+                artifacts.append(ext.lower())
+        hint = str(meta.get("convergence_hint") or "").strip()
+        if hint and hint not in hints:
+            hints.append(hint)
+    return preflight, required, artifacts, " ".join(hints)
+
+
 def should_converge_to_writing(
     *,
     mode: str | None,
@@ -233,21 +280,46 @@ def should_converge_to_writing(
     context_tokens: int = 0,
     protocol: str | None = None,
     available_tools: set[str] | None = None,
+    settings: Settings | None = None,
+    registry: SkillRegistry | None = None,
 ) -> bool:
-    if mode != "work" or tool_counts.get("paper_compile", 0) > 0:
+    if mode != "work":
         return False
-    has_paper_skill = any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills)
-    if has_paper_skill and tool_counts.get("write", 0) == 0:
-        missing_corpus = (THREE_CORPUS_TOOLS & available_tools) - {t for t, c in tool_counts.items() if c > 0} if available_tools else set()
-        if missing_corpus and round_index < 14 and context_tokens < 155_000:
+    cfg = settings or _default_settings()
+    preflight, required, _artifacts, _hint = _skill_policies(active_skills, registry=registry)
+    terminal_tools = (required - {"write"}) | set(cfg.runtime.tool_timeouts.keys())
+    if any(tool_counts.get(t, 0) > 0 for t in terminal_tools):
+        return False
+    if (preflight or required) and tool_counts.get("write", 0) == 0:
+        missing_preflight = (preflight & available_tools) - {t for t, c in tool_counts.items() if c > 0} if available_tools else set()
+        if missing_preflight and round_index < 14 and context_tokens < 155_000:
             return False
-        ext_calls = sum(tool_counts.get(t, 0) for t in EXTERNAL_RESEARCH_TOOLS)
-        if protocol == "openai_responses":
-            if ext_calls >= 20 or (round_index >= 14 and ext_calls >= 14) or round_index >= 24 or (context_tokens >= 110_000 and ext_calls >= 4):
-                return True
-        elif round_index >= 14 or ext_calls >= 20 or (context_tokens >= 110_000 and ext_calls >= 4):
+        ext_calls = sum(tool_counts.get(t, 0) for t in (EXTERNAL_RESEARCH_TOOLS | preflight))
+        pol = cfg.protocol_policies.get(protocol or "")
+        c_round = pol.converge_round if pol else 14
+        c_ext = pol.converge_ext_calls if pol else 20
+        if ext_calls >= 20 or (round_index >= 14 and ext_calls >= c_ext) or round_index >= c_round or (context_tokens >= 110_000 and ext_calls >= 4):
             return True
     return round_index >= max(1, max_rounds - 15)
+
+
+def convergence_directive(
+    settings: Settings,
+    *,
+    active_skills: list[dict],
+    available_tools: set[str],
+    tool_counts: dict[str, int],
+    protocol: str | None,
+    current_thinking: str | None,
+    registry: SkillRegistry | None = None,
+) -> tuple[set[str], str | None, str]:
+    preflight, _req, _arts, skill_hint = _skill_policies(active_skills, registry=registry)
+    uncalled_preflight = {t for t in preflight if tool_counts.get(t, 0) == 0}
+    to_close = (EXTERNAL_RESEARCH_TOOLS & available_tools) - uncalled_preflight
+    pol = settings.protocol_policies.get(protocol or "")
+    next_thinking = clamp_thinking_mode(current_thinking, max_mode=pol.converged_max_thinking_mode if pol else None)
+    msg = skill_hint or "检索阶段已达轮次或上下文预算并收口；请立即基于已核验依据与工作区输入，调用写入及后续构建工具完成最终交付。"
+    return to_close, next_thinking, msg
 
 
 def make_not_executed_result(settings, req: ActionRequest, error_code: str) -> ActionResult:
@@ -283,14 +355,22 @@ def maybe_superseded_skill_result(req: ActionRequest, active_skills: list[dict],
     )
 
 
-def build_delivery_check(active_skills: list[dict], tool_counts: dict[str, int], artifacts: list[dict], available_tools: set[str]) -> dict | None:
-    if not any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills):
+def build_delivery_check(
+    active_skills: list[dict],
+    tool_counts: dict[str, int],
+    artifacts: list[dict],
+    available_tools: set[str],
+    *,
+    registry: SkillRegistry | None = None,
+) -> dict | None:
+    preflight, _req, req_arts, _hint = _skill_policies(active_skills, registry=registry)
+    if not req_arts:
         return None
     exts = {str(a.get("name") or "").lower().rsplit(".", 1)[-1] for a in artifacts if isinstance(a, dict) and int(a.get("size_bytes") or 0) > 0 and "." in str(a.get("name") or "")}
-    three_needed = {"information_card_search", "dynamic_rag_search", "search_cases"} & available_tools
-    three_done = all(tool_counts.get(t, 0) > 0 for t in three_needed) if three_needed else True
+    needed_preflight = preflight & available_tools
+    preflight_done = all(tool_counts.get(t, 0) > 0 for t in needed_preflight) if needed_preflight else True
     return {
         "paper_pdf_ok": "pdf" in exts,
         "paper_docx_ok": "docx" in exts or "docm" in exts,
-        "three_corpus_checked": three_done,
+        "three_corpus_checked": preflight_done,
     }

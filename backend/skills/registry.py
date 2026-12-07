@@ -129,6 +129,8 @@ if _CSL_SKILL_PATH.is_file():
             "requires_work_mode": True,
             "required_tools": ["write", "paper_compile"],
             "preflight_tools": ["information_card_search", "dynamic_rag_search", "search_cases"],
+            "required_artifacts": [".pdf", ".docx"],
+            "convergence_hint": "检索阶段已收口；工作区 inputs/ 原稿与已核验依据均已就绪。严禁在内部思考中预演全文或单次写入整篇论文；请本轮仅先调用 write 写入轻量 ledger.md 与 paper.typ 的导语与第一章（约 3500~5000 字），后续按节 write(..., append=true) 续写后再调用 paper_compile 编译生成 PDF 与 Word。",
             "supersedes": ["maritime-paper-research", "maritime-legal-research", "maritime-case-research"],
         },
         compatible_versions=("3.5",),

@@ -12,11 +12,21 @@ call_timeout_seconds = 25.0
 model_call_timeout_seconds = 900.0
 action_timeout_seconds = 40.0
 compile_timeout_seconds = 300.0
+tool_timeouts = { paper_compile = 300.0 }
 tool_history_items = 4
 tool_history_chars = 3000
 recoverable_tool_errors = ["unknown_tool", "invalid_arguments", "material_not_found", "material_unit_not_found", "material_read_budget", "paper_compile_failed", "execution_exact_match", "execution_conflict", "execution_file_not_found", "execution_file_too_large"]
 read_only_recoverable_errors = ["tool_failed", "timeout", "rag_search_failed", "rag_tool_budget", "execution_file_not_found"]
 no_progress_rounds = 2
+
+[protocol_policies.openai_responses]
+converge_round = 24
+converge_ext_calls = 14
+work_prompt_hint = "已启用并行工具调用（parallel_tool_calls=true）：同轮可发起多个互不依赖的只读检索或文件读取以加速核验；撰稿与批量修改多处措辞或格式时，仍优先用单次脚本（bash/python）一次性完成全稿替换与自检，再统一编译，避免拆成十几轮逐句 edit。"
+
+[protocol_policies.anthropic_messages]
+max_work_thinking_mode = "high"
+converged_max_thinking_mode = "medium"
 
 [model]
 provider = "deepseek"
@@ -106,6 +116,9 @@ material_parsing = "正在解析材料"
 material_reading = "正在读取材料"
 material_searching = "正在查找材料"
 context_compaction = "整理上下文继续处理"
+
+[progress.tool_stages]
+paper_compile = "file_compiling"
 
 [materials]
 # Material parsing is bounded by configuration; parsers never silently read an
@@ -430,7 +443,7 @@ execution_conflict = "文件已存在或已被修改，本次未写入。请先 
 execution_exact_match = "没有找到唯一的可修改内容（匹配为 0 处或多处），文件未被修改。请先 read 目标文件核对原文并扩大上下文后再 edit，或使用 write 并传入 overwrite=true 覆写。"
 artifact_validation_failed = "文件已经生成，但预览检查没有完成。"
 tool_repeated = "相同参数已重复取得相同结果，本次未重新执行；请利用已有回执、调整方法或交付已完成部分。"
-research_converged = "检索阶段已收口关闭，外部检索工具不再执行；请直接基于工作区已有原稿、台账与已查依据推进 write 分章写作并调用 paper_compile 编译交付。"
+research_converged = "检索阶段已收口关闭，外部检索工具不再执行；请直接基于已有材料、台账与已核验依据调用工作区写入工具完成交付。"
 module_failed = "模块执行失败。"
 model_unavailable = "模型服务暂时不可用。"
 model_rejected = "模型服务拒绝请求，请检查配置。"

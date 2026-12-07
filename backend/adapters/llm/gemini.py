@@ -6,6 +6,7 @@ import json
 from copy import deepcopy
 
 from backend.adapters.llm.codec_openai_chat import infer_run_mode
+from backend.adapters.llm.deepseek import stream_error_port_error
 from backend.adapters.llm.protocols import NativeProtocolModel
 
 
@@ -121,7 +122,9 @@ class GeminiNativeModel(NativeProtocolModel):
         return deepcopy(data["candidates"][0]["content"]["parts"])
 
     def _normalize_response(self, request, data):
-        if "error" in data or data.get("promptFeedback", {}).get("blockReason"):
+        if "error" in data:
+            raise stream_error_port_error(self.settings, data, provider_tag="gemini")
+        if data.get("promptFeedback", {}).get("blockReason"):
             raise ValueError("gemini_response_rejected")
         candidate = data["candidates"][0]
         text, calls = [], []
@@ -144,7 +147,9 @@ class GeminiNativeModel(NativeProtocolModel):
         return {"parts": [], "finishReason": None, "usageMetadata": {}}
 
     def _consume_event(self, state, event):
-        if "error" in event or event.get("promptFeedback", {}).get("blockReason"):
+        if "error" in event:
+            raise stream_error_port_error(self.settings, event, provider_tag="gemini")
+        if event.get("promptFeedback", {}).get("blockReason"):
             raise ValueError("gemini_stream_error")
         if "usageMetadata" in event:
             state["usageMetadata"] = event["usageMetadata"]

@@ -23,16 +23,17 @@ _STAGE_BY_TOOL = {
     "web_read": "source_reading",
     "write": "file_writing",
     "edit": "file_writing",
-    "paper_compile": "file_compiling",
     "bash": "execution",
 }
 
 
-def action_stage(name: str) -> str:
+def action_stage(name: str, settings: Settings | None = None) -> str:
+    if settings is not None and name in settings.progress.tool_stages:
+        return settings.progress.tool_stages[name]
     return _STAGE_BY_TOOL.get(name, "action")
 
 
-def action_label(name: str, arguments: dict) -> str:
+def action_label(name: str, arguments: dict, settings: Settings | None = None) -> str:
     args = arguments if isinstance(arguments, dict) else {}
     if name == "read_skill":
         return f"加载专业技能 · {args.get('skill_id') or args.get('name') or '内置技能'}"
@@ -52,8 +53,9 @@ def action_label(name: str, arguments: dict) -> str:
     if name in {"write", "edit"}:
         fname = str(args.get("path") or "").replace("\\", "/").rsplit("/", 1)[-1][:40]
         return f"撰写与修改文稿 · {fname}" if fname else "撰写与修改文稿"
-    if name == "paper_compile":
-        return "编译生成 PDF 与 Word"
+    stage = action_stage(name, settings)
+    if settings is not None and stage in settings.progress.labels:
+        return settings.progress.labels[stage]
     return "执行工具步骤"
 
 
@@ -65,8 +67,8 @@ def action_done_detail(name: str, result: ActionResult) -> str | None:
         items = payload.get("items")
         if isinstance(items, list):
             return f"命中 {len(items)} 条" if items else "无直接命中"
-    if name == "paper_compile":
-        return "PDF 与 Word 编译通过"
+    if any(k in payload for k in ("pdf_path", "docx_path", "artifacts")):
+        return "构建交付文档通过"
     return "完成"
 
 

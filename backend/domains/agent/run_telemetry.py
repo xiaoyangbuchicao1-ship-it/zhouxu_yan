@@ -65,6 +65,8 @@ class RunTelemetryTracker:
         compacted_from_tokens: int | None,
         compacted_to_tokens: int | None,
         finish_reason: str,
+        purpose: str = "main",
+        thinking_mode: str | None = None,
     ) -> int | None:
         self.model_call_cnt += 1
         in_t = usage_snap.get("input_tokens")
@@ -83,9 +85,9 @@ class RunTelemetryTracker:
             self.ttft_samples.append(float(usage_snap["ttft_ms"]))
         telemetry.record_model_call(
             run_id=self.run_id, conversation_id=self.conversation_id, account_id=self.account_id,
-            round_index=round_index, attempt_index=attempt_index,
+            round_index=round_index, attempt_index=attempt_index, purpose=purpose,
             model_profile_id=self.model_profile_id, upstream_model_id=self.upstream_model_id,
-            protocol=self.protocol, thinking_mode=self.thinking_mode, mode=self.mode,
+            protocol=self.protocol, thinking_mode=thinking_mode or self.thinking_mode, mode=self.mode,
             status=status, http_status=usage_snap.get("http_status") or 200,
             input_tokens=in_t, cached_tokens=ca_t, cache_creation_tokens=cw_t, output_tokens=out_t,
             ttft_ms=usage_snap.get("ttft_ms"), duration_ms=duration_ms,
@@ -109,13 +111,15 @@ class RunTelemetryTracker:
         compaction_triggered: bool = False,
         compacted_from_tokens: int | None = None,
         compacted_to_tokens: int | None = None,
+        purpose: str = "main",
+        thinking_mode: str | None = None,
     ) -> None:
         self.model_call_cnt += 1
         telemetry.record_model_call(
             run_id=self.run_id, conversation_id=self.conversation_id, account_id=self.account_id,
-            round_index=round_index, attempt_index=attempt_index,
+            round_index=round_index, attempt_index=attempt_index, purpose=purpose,
             model_profile_id=self.model_profile_id, upstream_model_id=self.upstream_model_id,
-            protocol=self.protocol, thinking_mode=self.thinking_mode, mode=self.mode,
+            protocol=self.protocol, thinking_mode=thinking_mode or self.thinking_mode, mode=self.mode,
             status="failed", http_status=http_status, error_code=error_code,
             upstream_error_summary=upstream_error_summary, duration_ms=duration_ms,
             prefix_hash=prefix_hash, prefix_invalidated=prefix_invalidated,

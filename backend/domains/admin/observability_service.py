@@ -261,7 +261,7 @@ class AdminObservabilityService:
         for mc in m_rows:
             round_models[int(mc["round_index"])].append(
                 MicroTraceModelCall(
-                    id=mc["id"], attempt_index=mc["attempt_index"],
+                    id=mc["id"], attempt_index=mc["attempt_index"], purpose=mc.get("purpose") or "main",
                     model_profile_id=mc.get("model_profile_id"), upstream_model_id=mc.get("upstream_model_id"),
                     protocol=mc.get("protocol"), thinking_mode=mc.get("thinking_mode"), mode=mc.get("mode"),
                     status=mc["status"], http_status=mc.get("http_status"), error_code=mc.get("error_code"),

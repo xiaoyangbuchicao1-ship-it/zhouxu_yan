@@ -25,4 +25,5 @@ class ExecutionState(Contract):
     workspace_baseline: dict[str, str] | None = None
     workspace_baseline_origin: Literal["run_start", "migration_cutover"] = "run_start"
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    thinking_override: str | None = None
     model_continuation: dict[str, Any] = Field(default_factory=dict, repr=False)

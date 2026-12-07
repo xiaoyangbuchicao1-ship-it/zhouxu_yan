@@ -11,7 +11,7 @@ from backend.adapters.llm.codec_anthropic import (
     prefix_fingerprint as _prefix_fingerprint,
     strip_cache_control as _strip_cache_control,
 )
-from backend.adapters.llm.deepseek import _upstream_message, is_quota_or_balance_error
+from backend.adapters.llm.deepseek import stream_error_port_error
 from backend.adapters.llm.protocols import NativeProtocolModel
 from backend.contracts.schemas.core import PortError
 
@@ -42,16 +42,7 @@ class AnthropicMessagesModel(NativeProtocolModel):
             self._sent_prefix.pop(key, None)
 
     def _stream_error(self, payload: dict) -> PortError:
-        raw = json.dumps(payload, ensure_ascii=False)
-        err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
-        err_type = str(err.get("type") or "").lower()
-        detail = _upstream_message(raw) or json.dumps(payload.get("error"), ensure_ascii=False)[:240]
-        info = {"upstream_message": f"anthropic_stream_error({err_type or 'unknown'}): {detail}"[:300]}
-        if is_quota_or_balance_error(429, raw):
-            return PortError(self.settings.error("model_quota_exhausted"), info)
-        if err_type in {"api_error", "overloaded_error", "rate_limit_error"}:
-            return PortError(self.settings.error("model_unavailable", retryable=True), info)
-        return PortError(self.settings.error("model_invalid_response", retryable=True), info)
+        return stream_error_port_error(self.settings, payload, provider_tag="anthropic")
 
     def _normalize_response(self, request, data):
         if data.get("type") == "error":
@@ -82,8 +73,8 @@ class AnthropicMessagesModel(NativeProtocolModel):
         return {"blocks": {}, "arguments": {}, "usage": {}, "stop_reason": None, "stopped": False}
 
     def _consume_event(self, state, event):
-        kind = event["type"]
-        if kind == "error":
+        kind = event.get("type")
+        if kind == "error" or (not kind and isinstance(event.get("error"), dict)):
             raise self._stream_error(event)
         if kind == "message_start":
             state["usage"].update(event["message"].get("usage", {}))

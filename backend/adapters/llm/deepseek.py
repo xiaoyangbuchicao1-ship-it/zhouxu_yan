@@ -188,6 +188,48 @@ def _upstream_message(body_text: str) -> str:
     return text[:300]
 
 
+_TRANSIENT_STREAM_ERRORS = (
+    "server_error",
+    "rate_limit_exceeded",
+    "rate_limit_error",
+    "api_error",
+    "overloaded_error",
+    "timeout",
+    "timeout_error",
+    "upstream_error",
+)
+_REJECT_STREAM_ERRORS = (
+    "authentication_error",
+    "permission_error",
+    "invalid_request_error",
+    "invalid_api_key",
+)
+
+
+def stream_error_port_error(settings: Settings, payload: dict, *, provider_tag: str) -> PortError:
+    """Classify HTTP 200 SSE/JSON error frames identically across all protocol adapters."""
+    err = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    if not err and isinstance(payload.get("response"), dict):
+        nested = payload["response"].get("error")
+        err = nested if isinstance(nested, dict) else {}
+    raw = json.dumps({"error": err} if err else payload, ensure_ascii=False)
+    err_code = str(err.get("code") or err.get("type") or "").lower()
+    detail = _upstream_message(raw) or raw[:240]
+    info = {"upstream_message": f"{provider_tag}_stream_error({err_code or 'unknown'}): {detail}"[:300]}
+    if is_quota_or_balance_error(429, raw):
+        return PortError(settings.error("model_quota_exhausted"), info)
+    detail_l = detail.lower()
+    if (
+        err_code in _TRANSIENT_STREAM_ERRORS
+        or any(tok in err_code for tok in ("overload", "rate_limit", "timeout", "server_error", "upstream"))
+        or any(tok in detail_l for tok in ("overload", "stream", "upstream", "rate limit", "too many requests", "timeout", "temporarily unavailable"))
+    ):
+        return PortError(settings.error("model_unavailable", retryable=True), info)
+    if err_code in _REJECT_STREAM_ERRORS or err_code.startswith(("invalid_", "permission_", "auth")):
+        return PortError(settings.error("model_rejected"), info)
+    return PortError(settings.error("model_invalid_response", retryable=True), info)
+
+
 def upstream_status_error(settings: Settings, status_code: int, body_text: str) -> PortError:
     """Map a non-2xx upstream reply to the shared error and keep the original text."""
     detail = {"http_status": status_code, "upstream_message": _upstream_message(body_text)}
