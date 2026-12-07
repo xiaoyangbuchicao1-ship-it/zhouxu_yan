@@ -24,8 +24,15 @@ class WebSearchTool:
         )
 
     async def execute_context(self, request: ModuleRequest) -> ActionResult:
+        raw_args = dict(request.input.arguments or {})
+        raw_q = raw_args.get("query")
+        max_q = self.settings.web.max_query_chars
+        if isinstance(raw_q, str) and len(raw_q.strip()) > max_q:
+            trimmed = raw_q.strip()[:max_q]
+            cut = trimmed.rfind(" ")
+            raw_args["query"] = (trimmed[:cut] if cut >= max_q - 24 else trimmed).rstrip()
         try:
-            value = WebSearchInput.model_validate(request.input.arguments)
+            value = WebSearchInput.model_validate(raw_args)
         except ValueError:
             return _error(request, self.settings, "web_invalid_query")
         if (

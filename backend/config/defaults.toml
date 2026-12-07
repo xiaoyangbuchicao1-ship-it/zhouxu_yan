@@ -9,7 +9,7 @@ work_run_timeout_seconds = 3600.0
 call_timeout_seconds = 25.0
 # Generation is bounded separately from ordinary modules. HTTP read timeout
 # remains 120 seconds without a provider chunk; active generation may last longer.
-model_call_timeout_seconds = 360.0
+model_call_timeout_seconds = 900.0
 action_timeout_seconds = 40.0
 compile_timeout_seconds = 300.0
 tool_history_items = 4
@@ -53,7 +53,7 @@ call_timeout_seconds = 360.0
 
 [model.modes.max]
 output_tokens = 65536
-call_timeout_seconds = 360.0
+call_timeout_seconds = 720.0
 
 [context_policy]
 low_ratio = 0.60
@@ -236,7 +236,7 @@ enabled = true
 information_alias = "maritime_information_cards_read"
 information_index = "maritime_information_cards_v4"
 information_max_results = 6
-information_result_budget_chars = 12000
+information_result_budget_chars = 20000
 # Native runs resolve these paths from the repository data directory.
 # Docker Compose mounts read-only volumes at runtime via environment variables.
 information_cards_dir = "data/research/information_cards"

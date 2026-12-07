@@ -63,9 +63,16 @@ class CaseTool:
                 omitted = []
                 while (
                     len(json.dumps(result, ensure_ascii=False)) > budget
-                    and result["items"]
+                    and len(result["items"]) > 1
                 ):
                     omitted.append(result["items"].pop()["reference_id"])
+                if len(result["items"]) == 1:
+                    item0 = result["items"][0]
+                    excerpt = str(item0.get("excerpt") or "")
+                    while len(json.dumps(result, ensure_ascii=False)) > max(180, budget - 48) and len(excerpt) > 60:
+                        excerpt = excerpt[: max(60, len(excerpt) // 2)].rstrip() + "..."
+                        item0["excerpt"] = excerpt
+                        outcome = "partial"
                 result["omitted_ids"] = omitted
                 if omitted:
                     outcome = "partial"

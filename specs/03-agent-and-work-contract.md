@@ -105,6 +105,8 @@
 ### Requirement C19: Claude 工具调用超长截断恢复、上游断流归类与边界续轮衔接
 - **WHEN** `anthropic_messages` 协议流式输出 `tool_use` 参数 JSON 时因 `stop_reason == "max_tokens"` 截断
 - **THEN** 适配器在 `content_block_stop` 不提前抛出 `model_invalid_response`，而是待 `message_delta` 确认 `max_tokens` 后作为 `length` 截断交由内核触发分章续写提醒（`write(..., append=true)`），避免盲目原样重试浪费额度。
+- **WHEN** 任意 `main` 轮次因 `finish_reason == "length"` 触发内核截断恢复（`length_recoveries < 2`）
+- **THEN** 下一恢复轮次通过 `ReasoningInput.reduce_thinking = True` 保持完整 `tools` 与 `work` 模式 `output_reserved` 上限，同时在各协议载荷中临时将思考/推理强度降至 `"low"`（Anthropic Messages 维持 `thinking={"type":"adaptive"}` 不破坏前缀缓存），待恢复轮次正常完成后立即自动恢复原 `thinking_mode`。
 - **WHEN** `anthropic_messages` 或 `openai_responses` 协议在 HTTP 200 SSE 流或响应体中收到 `error` / `response.failed` 事件（如中转站上游断流 `{"type":"api_error","message":"Upstream response stream failed"}`、`overloaded_error`、`server_error` 或 `rate_limit_error`）
 - **THEN** 适配器保留脱敏后的原始错误载荷写入日志与事件诊断，将上游服务端断流/过载/限流错误归类为可重试的 `model_unavailable`（余额/配额不足归类为 `model_quota_exhausted`），且即便此前已流式输出前置文本也抛出可重试 `PortError` 交由内核自动重试，不得误归类为不可重试错误或 0 次重试直接失败。
 - **WHEN** Run 因 `round_limit`、`timeout`、`deliverable_missing`、`model_invalid_response`、`model_unavailable` 或 `model_output_incomplete` 停止且无可见正文输出

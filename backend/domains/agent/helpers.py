@@ -170,10 +170,11 @@ def restore_loop_guard_from_ledger(loop_guard, messages: list[LedgerMessage], re
                     loop_guard.note(req, res)
 
 
-def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, remaining: float) -> float:
+def resolve_module_timeout(settings, name: str, payload, *, mode: str | None, remaining: float, thinking_mode: str | None = None) -> float:
     timeout = settings.runtime.call_timeout_seconds
     if name == "reasoning":
-        mode_timeout = settings.model.generation_mode.call_timeout_seconds
+        mode_cfg = settings.model.modes.get(thinking_mode) if thinking_mode else None
+        mode_timeout = mode_cfg.call_timeout_seconds if mode_cfg is not None else settings.model.generation_mode.call_timeout_seconds
         cap = settings.runtime.model_call_timeout_seconds or timeout
         timeout = min(cap, max(mode_timeout, 300.0 if mode == "work" else mode_timeout))
     elif name == "action":

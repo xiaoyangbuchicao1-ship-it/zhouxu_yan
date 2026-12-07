@@ -442,3 +442,291 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         skill_md = (Path(__file__).resolve().parents[1] / "skills" / "csl-law-paper-generator" / "SKILL.md").read_text("utf-8")
         self.assertIn("append=true", skill_md)
         self.assertIn("强制分段写入", skill_md)
+
+    async def test_08_tool_budget_effective_tokens_loop_guard_invalidation_and_web_query_trim(self) -> None:
+        from backend.adapters.tools.cases import CaseTool
+        from backend.adapters.tools.web_search import WebSearchTool
+        from backend.contracts.schemas.core import ModuleRequest
+        from backend.domains.agent.action import RegisteredAction
+        from backend.domains.agent.kernel import Harness
+        from backend.domains.agent.policies.loop_guard import LoopGuard
+
+        settings = load_settings().model_copy(deep=True)
+        # Bug 4: defaults.toml budgets & max mode timeout cap
+        self.assertEqual(settings.research_cards.information_result_budget_chars, 20000)
+        self.assertEqual(settings.model.modes["max"].call_timeout_seconds, 720.0)
+        from backend.domains.agent.helpers import resolve_module_timeout
+        self.assertEqual(resolve_module_timeout(settings, "reasoning", None, mode="work", remaining=3600.0, thinking_mode="max"), 720.0)
+
+        # Bug 1a: Harness passes effective_tokens (last_input_tokens=140_000) rather than pessimistic UTF-8 est (700_000)
+        seen_used_tokens: list[int] = []
+        seen_alloc_chars: list[int] = []
+
+        class _BigContextModel:
+            def __init__(self):
+                self.turn = 0
+
+            def context_budget(self):
+                return RequestBudget(
+                    model_id="claude-sonnet-5-5", purpose="main", raw_tokens=1_048_576,
+                    effective_tokens=1_048_576, input_limit=1_048_576, output_reserved=65_536,
+                    safety_tokens=52_429, hard=930_611, target=681_574, warning=734_003,
+                    low=629_145, counting_method="utf8_upper_bound_estimate",
+                )
+
+            def estimate_context(self, system_prompt, messages, tools, *, run_id, mode=None, purpose="main"):
+                return RequestEstimate(tokens=700_000, method="utf8_upper_bound_estimate")
+
+            def supports_images(self) -> bool:
+                return False
+
+            def allocate_tool_context(self, used_tokens, call_count, image_count=0):
+                seen_used_tokens.append(used_tokens)
+                avail = max(0, 734_003 - used_tokens - 2048 * max(1, call_count))
+                per_call = avail // max(1, call_count)
+                chars = min(48000, per_call // 4)
+                seen_alloc_chars.append(chars)
+                return {"tokens": per_call, "chars": chars}
+
+            def last_input_tokens(self, run_id: str) -> int:
+                return 140_000
+
+            async def decide(self, request):
+                self.turn += 1
+                if self.turn == 1:
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[
+                            ActionRequest(tool_name="search_cases", arguments={"query": f"q{i}"}, action_id=f"c_{i}")
+                            for i in range(10)
+                        ],
+                    )
+                return DecisionProposal(kind="answer", answer="完成", finish_reason="stop")
+
+        class _MockSearchTool:
+            spec = ToolSpec(name="search_cases", description="检索案例", parameters={"type": "object", "properties": {"query": {"type": "string"}}}, read_only=True)
+
+            async def execute_context(self, req):
+                return ActionResult(tool_name="search_cases", action_id=req.input.action_id, outcome="ok", result={"status": "ok", "items": []})
+
+        harness = Harness(
+            model=_BigContextModel(),
+            action=RegisteredAction({"search_cases": _MockSearchTool()}, settings),
+            settings=settings,
+            tools=[_MockSearchTool.spec],
+            events=MemoryEventSink(),
+        )
+        res = await harness.run(RunInput(text="检索案例", mode="chat", model_profile_id="claude-sonnet-5-5", thinking_mode="max"), run_id="run_b1a")
+        self.assertEqual(res.status, "succeeded")
+        self.assertEqual(seen_used_tokens[0], 140_000)
+        self.assertGreater(seen_alloc_chars[0], 5000)
+
+        # Bug 1b: CaseTool tight budget shrinks single-hit excerpt instead of returning budget_insufficient
+        class _FakeCaseSvc:
+            async def search(self, query, limit, case_id):
+                return {
+                    "status": "ok",
+                    "items": [
+                        {
+                            "case_id": "HH0001",
+                            "reference_id": "ref_1",
+                            "title": "测试海事案",
+                            "excerpt": "长裁定正文" * 200,
+                        }
+                    ],
+                }
+
+        ct = CaseTool(_FakeCaseSvc(), settings, read=False)
+        cres = await ct.execute_context(
+            ModuleRequest(
+                run_id="r_ct",
+                call_id="c_ct",
+                input=ActionRequest(tool_name="search_cases", arguments={"query": "扣押", "limit": 5}, action_id="act_c"),
+                context={"tool_result_chars": 900},
+            )
+        )
+        self.assertIn(cres.outcome, {"ok", "partial"})
+        self.assertNotEqual(cres.result.get("status"), "budget_insufficient")
+        self.assertEqual(len(cres.result.get("items", [])), 1)
+
+        # Bug 2: LoopGuard workspace invalidation after write/edit/bash allows recompiling paper.typ
+        guard = LoopGuard(consecutive_limit=2)
+        compile_req = ActionRequest(tool_name="paper_compile", arguments={"source_path": "work/paper.typ"}, action_id="pc1")
+        compile_err = ActionResult(tool_name="paper_compile", action_id="pc1", outcome="error", result={"status": "failed"})
+        guard.note(compile_req, compile_err)
+        guard.note(compile_req, compile_err)
+        self.assertTrue(guard.is_repeated_request(compile_req, reuse_identical=False, limit=2))
+        self.assertTrue(hasattr(guard, "invalidate_workspace_tools"))
+        guard.invalidate_workspace_tools()
+        self.assertFalse(guard.is_repeated_request(compile_req, reuse_identical=False, limit=2))
+
+        # Bug 3: WebSearchTool trims long English title query to <= 128 chars instead of web_invalid_query
+        seen_web_queries: list[str] = []
+
+        class _FakeWebClient:
+            async def search(self, query: str, count: int = 10, original_question=None):
+                seen_web_queries.append(query)
+                return SimpleNamespace(results=[], retrieved_at="2026-12-07T00:00:00Z")
+
+        ws = WebSearchTool(_FakeWebClient(), settings)
+        long_q = "Youyou Jiang Defining the Boundaries of WTO National Security Exceptions in the Context of Unilateral Trade Sanctions and Maritime Export Controls Comparative Analysis 2025"
+        wres = await ws.execute_context(
+            ModuleRequest(
+                run_id="r_ws",
+                call_id="c_ws",
+                input=ActionRequest(tool_name="web_search", arguments={"query": long_q, "count": 5}, action_id="act_w"),
+                context={},
+            )
+        )
+        self.assertIn(wres.outcome, {"ok", "empty"})
+        self.assertTrue(seen_web_queries)
+        self.assertLessEqual(len(seen_web_queries[0]), 128)
+
+    async def test_09_length_recovery_reduces_thinking_effort_keeping_tools(self) -> None:
+        from backend.adapters.llm.anthropic import AnthropicMessagesModel
+        from backend.adapters.llm.deepseek import DeepSeekModel
+        from backend.adapters.llm.protocols import OpenAIResponsesModel
+        from backend.contracts.model_context import ModelCapabilities
+        from backend.contracts.modules.loop import ReasoningInput
+        from backend.contracts.schemas.core import ModuleRequest
+        from backend.domains.agent.action import RegisteredAction
+        from backend.domains.agent.kernel import Harness
+        from backend.domains.agent.ledger import LedgerMessage
+
+        settings = load_settings().model_copy(deep=True)
+        tools = [
+            ToolSpec(
+                name="write",
+                description="写入工作区文件",
+                parameters={"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}},
+                read_only=False,
+            )
+        ]
+        req = ModuleRequest(
+            run_id="run_len_rec",
+            call_id="call_len_rec",
+            context={"conversation_id": "conv_len_rec", "mode": "work"},
+            input=ReasoningInput(
+                run_id="run_len_rec",
+                system_prompt="SYS",
+                messages=[LedgerMessage(role="user", content="分章节写完论文")],
+                tools=tools,
+                purpose="main",
+                mode="work",
+                reduce_thinking=True,
+            ),
+        )
+
+        # Anthropic adaptive + max -> reduce_thinking=True steps effort down to "low" while preserving cache & tools & 65536 budget
+        s_ant = settings.model_copy(deep=True)
+        s_ant.model.protocol = "anthropic_messages"
+        s_ant.model.provider = "relay"
+        s_ant.model.name = "claude-sonnet-5-5"
+        s_ant.model.thinking_mode = "max"
+        s_ant.model.endpoint = "https://api.anthropic.com/v1/messages"
+        s_ant.model.allowed_hosts = ["api.anthropic.com"]
+        s_ant.model_capabilities["claude-sonnet-5-5"] = ModelCapabilities(
+            provider="relay", version_or_alias="claude-sonnet-5-5", model_id="claude-sonnet-5-5",
+            raw_context_tokens=1_048_576, max_generation_tokens=131_072, generation_includes_thinking=True,
+            image_transport="none", source=["test"], notes="",
+        )
+        m_ant = AnthropicMessagesModel(s_ant, SecretStr("sk-t"), MemoryEventSink())
+        p_ant = m_ant._payload(req)
+        self.assertTrue(p_ant.get("tools"))
+        self.assertEqual(p_ant["max_tokens"], 65_536)
+        self.assertEqual(p_ant["thinking"], {"type": "adaptive"})
+        self.assertEqual(p_ant["output_config"], {"effort": "low"})
+
+        # OpenAI Responses max -> reduce_thinking=True steps reasoning.effort down to "low" while keeping tools & 65536 budget
+        s_gpt = settings.model_copy(deep=True)
+        s_gpt.model.protocol = "openai_responses"
+        s_gpt.model.provider = "relay"
+        s_gpt.model.name = "gpt-6-astra"
+        s_gpt.model.thinking_mode = "max"
+        s_gpt.model.relay_effort_supported = True
+        s_gpt.model.endpoint = "https://api.openai.com/v1/responses"
+        s_gpt.model.allowed_hosts = ["api.openai.com"]
+        s_gpt.model_capabilities["gpt-6-astra"] = ModelCapabilities(
+            provider="relay", version_or_alias="gpt-6-astra", model_id="gpt-6-astra",
+            raw_context_tokens=1_050_000, max_generation_tokens=128_000, generation_includes_thinking=True,
+            image_transport="responses_input_image", source=["test"], notes="",
+        )
+        m_gpt = OpenAIResponsesModel(s_gpt, SecretStr("sk-t"), MemoryEventSink())
+        p_gpt = m_gpt._payload(req)
+        self.assertTrue(p_gpt.get("tools"))
+        self.assertEqual(p_gpt["max_output_tokens"], 65_536)
+        self.assertEqual(p_gpt["reasoning"], {"effort": "low"})
+
+        # DeepSeek Chat Completions max -> reduce_thinking=True steps reasoning_effort down to "low" while keeping tools & 65536 budget
+        s_ds = settings.model_copy(deep=True)
+        s_ds.model.protocol = "deepseek_chat_completions"
+        s_ds.model.name = "deepseek-v4-pro"
+        s_ds.model.thinking_mode = "max"
+        m_ds = DeepSeekModel(s_ds, SecretStr("sk-t"), MemoryEventSink())
+        p_ds = m_ds._payload(req)
+        self.assertTrue(p_ds.get("tools"))
+        self.assertEqual(p_ds["max_tokens"], 65_536)
+        self.assertEqual(p_ds["thinking"], {"type": "enabled"})
+        self.assertEqual(p_ds["reasoning_effort"], "low")
+
+        # Harness loop: length truncation -> next round sets reduce_thinking=True -> normal completion resets it to False
+        seen_reduce_flags: list[bool] = []
+
+        class _LengthThenRecoverModel:
+            def __init__(self):
+                self.turn = 0
+
+            def context_budget(self):
+                return RequestBudget(
+                    model_id="claude-sonnet-5-5", purpose="main", raw_tokens=1_048_576,
+                    effective_tokens=1_048_576, input_limit=1_048_576, output_reserved=65_536,
+                    safety_tokens=52_429, hard=930_611, target=681_574, warning=734_003,
+                    low=629_145, counting_method="utf8_upper_bound_estimate",
+                )
+
+            def estimate_context(self, system_prompt, messages, tools, *, run_id, mode=None, purpose="main"):
+                return RequestEstimate(tokens=4000, method="utf8_upper_bound_estimate")
+
+            def supports_images(self) -> bool:
+                return False
+
+            def allocate_tool_context(self, used_tokens, call_count, image_count=0):
+                return {"tokens": 8000, "chars": 8000}
+
+            def last_input_tokens(self, run_id: str) -> int:
+                return 0
+
+            async def decide(self, request):
+                self.turn += 1
+                seen_reduce_flags.append(bool(request.input.reduce_thinking))
+                if self.turn == 1:
+                    return DecisionProposal(kind="answer", answer="", incomplete=True, finish_reason="length")
+                if self.turn == 2:
+                    return DecisionProposal(
+                        kind="action",
+                        action_requests=[ActionRequest(tool_name="write", arguments={"path": "a.typ", "content": "正文"}, action_id="w_1")],
+                    )
+                return DecisionProposal(kind="answer", answer="已完成分段写入并交付", finish_reason="stop")
+
+        class _MockWriteTool:
+            spec = tools[0]
+
+            async def execute_context(self, r):
+                return ActionResult(tool_name="write", action_id=r.input.action_id, outcome="ok", result={"status": "ok", "bytes": 6})
+
+        harness = Harness(
+            model=_LengthThenRecoverModel(),
+            action=RegisteredAction({"write": _MockWriteTool()}, settings),
+            settings=settings,
+            tools=tools,
+            events=MemoryEventSink(),
+        )
+        res = await harness.run(
+            RunInput(text="分章节撰写正文", mode="work", model_profile_id="claude-sonnet-5-5", thinking_mode="max"),
+            run_id="run_len_harness",
+        )
+        self.assertEqual(res.status, "succeeded")
+        self.assertEqual(seen_reduce_flags, [False, True, False])
+
+        skill_md = (Path(__file__).resolve().parents[1] / "skills" / "csl-law-paper-generator" / "SKILL.md").read_text("utf-8")
+        self.assertIn("禁止思考预演全文", skill_md)

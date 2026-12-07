@@ -310,7 +310,7 @@ class Harness:
             budget = self.model_context.context_budget()
             exhausted_tools: set[str] = set()
             active_max_rounds = self.settings.runtime.work_max_rounds if value.mode == "work" else self.settings.runtime.max_rounds
-            convergence_triggered = finalizing = False
+            convergence_triggered = finalizing = reduce_thinking = False
             gate_retries = length_recoveries = stagnant_rounds = 0
             clarification_redirected = not any(isinstance(a, dict) and "answers" in a for a in (value.facts.get("user_answers") or {}).values())
             selected_skill_id = (value.facts or {}).get("skill_id")
@@ -355,7 +355,7 @@ class Harness:
                     compaction_count = ledger.compacted_count
                     last_prefix_hash = None
                     last_prefix_len = 0
-                    last_input_tokens = comp_to
+                    last_input_tokens = effective_tokens = comp_to
 
                 # 前缀单调性与非预期失效监测
                 curr_len = len(ledger.messages)
@@ -386,14 +386,14 @@ class Harness:
                         context={"mode": value.mode, "conversation_id": conversation_id or session_id},
                         input=ReasoningInput(
                             run_id=run_id, system_prompt=system_prompt, messages=list(ledger.messages),
-                            tools=available_tools if not is_final_round else [], purpose=purpose, mode=value.mode,
+                            tools=available_tools if not is_final_round else [], purpose=purpose, mode=value.mode, reduce_thinking=reduce_thinking,
                         ),
                     )
                     call_began = perf_counter()
                     try:
                         decide_fn = getattr(self.model, "decide_stream", None)
                         op = decide_fn(req, _on_delta) if callable(decide_fn) else self.model.decide(req)
-                        t_timeout = resolve_module_timeout(self.settings, "reasoning", req.input, mode=value.mode, remaining=deadline - perf_counter())
+                        t_timeout = resolve_module_timeout(self.settings, "reasoning", req.input, mode=value.mode, remaining=deadline - perf_counter(), thinking_mode=value.thinking_mode)
                         proposal = await asyncio.wait_for(control.read(op), timeout=t_timeout)
                         usage_snap = getattr(self.model_context, "last_usage", lambda _r: None)(run_id) or {}
                         new_in = tracker.record_model_success(
@@ -451,11 +451,13 @@ class Harness:
                 if proposal.incomplete:
                     if proposal.finish_reason == "length" and length_recoveries < 2 and not finalizing:
                         length_recoveries += 1
+                        reduce_thinking = True
                         if proposal.answer:
                             ledger.append(LedgerMessage(role="assistant", content=proposal.answer, origin_run_id=run_id))
-                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="单次输出或写入参数超长被截断，请分章节调用 write(..., append=true) 逐节续写后再编译。"))
+                        ledger.append(LedgerMessage(role="user", origin_run_id=run_id, content="单次输出或内部思考过长导致截断。严禁在内部思考中预演全文；请立即调用 write(..., append=true) 仅续写当前 1 节正文（约 3500~5000 字），分段完成后再编译。"))
                         continue
                     return finish("failed", answer=proposal.answer, error=self.settings.error("model_output_incomplete"))
+                reduce_thinking = False
 
                 if can_offer_mode_upgrade and proposal.kind == "action" and any(
                     r.tool_name == REQUEST_WORK_MODE_TOOL.name or (r.tool_name in registered_specs and r.tool_name not in mode_allowed_names)
@@ -510,7 +512,7 @@ class Harness:
                     action_module=self.action, model_context=self.model_context,
                     material_catalog=self.material_catalog, settings=self.settings, run_id=run_id,
                     mode=value.mode, account_id=account_id, conv_id_or_sess=conv_id_or_sess,
-                    display_round=display_round, est_tokens=est_tokens, deadline=deadline, guard=guard,
+                    display_round=display_round, est_tokens=effective_tokens, deadline=deadline, guard=guard,
                 )
 
                 stagnant_rounds = (stagnant_rounds + 1 if len(repeated_ids) == len(proposal.action_requests) else 0) if repeated_ids else 0

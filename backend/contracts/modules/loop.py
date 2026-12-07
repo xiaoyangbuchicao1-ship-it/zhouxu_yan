@@ -132,6 +132,7 @@ class ReasoningInput(Contract):
     purpose: Literal["main", "compaction", "finalization"] = "main"
     mode: ConversationMode | None = None
     delivered_prefix: str = ""
+    reduce_thinking: bool = False
 
 
 class RunResult(Contract):

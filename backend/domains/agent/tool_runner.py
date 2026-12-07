@@ -135,6 +135,8 @@ async def execute_action_batch(
             )
         )
         if not blocked:
+            if name in {"write", "edit", "bash"} and res.outcome != "error" and hasattr(loop_guard, "invalidate_workspace_tools"):
+                loop_guard.invalidate_workspace_tools()
             cnt, consec = loop_guard.note(req, res)
             if consec >= settings.context_policy.repeated_tool_limit or (reuse and cnt >= settings.context_policy.repeated_tool_limit):
                 repeated_ids.append(req.action_id)

@@ -71,6 +71,16 @@ class LoopGuard:
     def is_looping(self) -> bool:
         return self._consecutive_count >= self.consecutive_limit
 
+    def invalidate_workspace_tools(self) -> None:
+        """文件被修改后清空既有 paper_compile / read 重复计数，避免误判死循环。"""
+        stale = [k for k in self.request_counts if json.loads(k)[0] in {"paper_compile", "read"}]
+        for key in stale:
+            self.request_counts.pop(key, None)
+            self.previous_results.pop(key, None)
+        if self._last_req_key in stale:
+            self._last_req_key = self._last_fp = None
+            self._consecutive_count = 0
+
     def is_repeated_request(self, action: ActionRequest, *, reuse_identical: bool, limit: int) -> bool:
         if self.is_looping():
             return True

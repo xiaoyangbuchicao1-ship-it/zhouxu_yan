@@ -105,7 +105,7 @@ def build_responses_payload(model, request: ModuleRequest[ReasoningInput]) -> di
     if cfg.relay_effort_supported:
         effort = (
             "low"
-            if request.input.purpose in {"compaction", "review"} and cfg.thinking_mode not in {"none", "low"}
+            if (request.input.purpose in {"compaction", "review"} or request.input.reduce_thinking) and cfg.thinking_mode not in {"none", "low"}
             else cfg.thinking_mode
         )
         packet["reasoning"] = {"effort": effort}
