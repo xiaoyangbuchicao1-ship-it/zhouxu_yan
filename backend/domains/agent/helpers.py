@@ -222,13 +222,17 @@ def should_converge_to_writing(
     active_skills: list[dict],
     tool_counts: dict[str, int],
     context_tokens: int = 0,
+    protocol: str | None = None,
 ) -> bool:
     if mode != "work" or tool_counts.get("paper_compile", 0) > 0:
         return False
     has_paper_skill = any(s.get("skill_id") == "csl-law-paper-generator" for s in active_skills)
     if has_paper_skill and tool_counts.get("write", 0) == 0:
         ext_calls = sum(tool_counts.get(t, 0) for t in EXTERNAL_RESEARCH_TOOLS)
-        if round_index >= 14 or ext_calls >= 20 or (context_tokens >= 110_000 and ext_calls >= 4):
+        if protocol == "openai_responses":
+            if ext_calls >= 20 or (round_index >= 14 and ext_calls >= 14) or round_index >= 24 or (context_tokens >= 110_000 and ext_calls >= 4):
+                return True
+        elif round_index >= 14 or ext_calls >= 20 or (context_tokens >= 110_000 and ext_calls >= 4):
             return True
     return round_index >= max(1, max_rounds - 15)
 

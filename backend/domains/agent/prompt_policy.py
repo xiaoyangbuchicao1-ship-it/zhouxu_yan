@@ -31,6 +31,7 @@ def build_system_prompt(
     purpose: str = "main",
     active_skills: list[dict] | None = None,
     has_staged_inputs: bool = False,
+    protocol: str | None = None,
 ) -> str:
     """根据当前实际模式与锁定工具表生成唯一一致的系统提示词（无内部冲突指令）。"""
     if purpose == "compaction":
@@ -56,6 +57,11 @@ def build_system_prompt(
                 else ""
             )
             + "在写作/编译前应按技能规范完成法规、案例与文献建证，全部完成撰写并编译校验后再面向用户输出交付结论。"
+            + (
+                "本协议单轮仅执行 1 次工具调用：请先完成充分的法规、案例与文献检索（建议覆盖三库与关键核验）再动笔；撰稿与批量清理多处措辞/格式时，优先用单次脚本（bash/python）一次性完成全稿替换与自检，再单次编译，避免拆成十几轮逐句 edit。"
+                if protocol == "openai_responses"
+                else ""
+            )
         )
     else:
         available_labels = [

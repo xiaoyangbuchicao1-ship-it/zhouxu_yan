@@ -29,3 +29,8 @@ def record_model_call(**kwargs) -> None:
 def record_run_summary(**kwargs) -> None:
     if _ACTIVE_STORE is not None:
         _ACTIVE_STORE.record_run_summary(**kwargs)
+
+
+def mark_run_running(**kwargs) -> None:
+    if _ACTIVE_STORE is not None:
+        _ACTIVE_STORE.mark_run_running(**kwargs)

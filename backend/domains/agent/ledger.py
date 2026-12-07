@@ -92,12 +92,20 @@ def format_user_turn_message(
         if filtered:
             parts.append("任务附带参数：" + json.dumps(filtered, ensure_ascii=False))
     if staged_inputs:
+        normalized_inputs = [
+            {
+                "name": m.get("name") or m.get("filename"),
+                "markdown_path": m.get("markdown_path")
+                or next((str(f) for f in (m.get("inputs_files") or []) if str(f).lower().endswith(".md")), None),
+                "original_path": m.get("original_path")
+                or m.get("raw_path")
+                or next((str(f) for f in (m.get("inputs_files") or []) if str(f) and not str(f).lower().endswith(".md")), None),
+            }
+            for m in staged_inputs
+        ]
         parts.append(
             "工作区只读挂载材料（inputs/）："
-            + json.dumps(
-                [{"name": m.get("name"), "markdown_path": m.get("markdown_path"), "original_path": m.get("original_path")} for m in staged_inputs],
-                ensure_ascii=False,
-            )
+            + json.dumps(normalized_inputs, ensure_ascii=False)
             + "\n提示：请直接调用 read 读取 inputs/*.md 提取原稿信息，禁止写改 inputs/，禁止用 read_material 重复重读同名文件。"
         )
     elif material_summaries:

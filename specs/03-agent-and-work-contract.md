@@ -133,3 +133,9 @@
 - **THEN** 在 `tools` 末项、`system` 末块以及尾部动态状态（若存在）之前的最后一条稳定非思考消息块上设置显式 `cache_control: {"type": "ephemeral"}` 断点，严禁把断点打在易变尾部块上；`_prefix_fingerprint` 计算忽略 `cache_control` 元数据以保持签名思考块校验准确；`message_delta` 合并 `usage` 时不得用 `0` 覆盖 `message_start` 中已返回的非零 `cache_read_input_tokens` / `cache_creation_input_tokens` / `input_tokens`。
 - **WHEN** 任一模型适配器收到上游 `usage` 字段
 - **THEN** 归一化提取 `input_tokens`、`cached_tokens`、`cache_creation_tokens`、`uncached_input_tokens`、`output_tokens`、`total_tokens` 与 `cache_hit_ratio`，写入 `RunEvent.diagnostics["usage"]` 并记录结构化 `model_usage` 日志。
+
+### Requirement C23: OpenAI Responses 单工具串行协议收敛与模式升级遥测同步
+- **WHEN** 运行使用 `openai_responses` 协议且处于 `work` 模式并激活 `csl-law-paper-generator`
+- **THEN** 因部分中转/推理模型在单轮仅发出 1 次函数调用，`should_converge_to_writing` 在 `round_index >= 14` 且 `ext_calls >= 14`、或 `round_index >= 24`、或 `ext_calls >= 20`、或 `context_tokens >= 110,000` 且 `ext_calls >= 4` 时才触发写稿收口（其余协议仍维持原 `round_index >= 14` 口径不受影响）；请求载荷在带工具时显式声明 `parallel_tool_calls: true`，系统提示词仅针对 `openai_responses` 在 `work` 模式下追加串行批量修订（优先单次 `bash/python` 替换替代逐句多轮 `edit`）引导。
+- **WHEN** 同一 Run 从 `chat` 触发 `waiting_user` 后以 `work` 模式恢复执行
+- **THEN** 内核初始化遥测追踪时立即调用 `mark_run_running` 将 `run_telemetry_summary` 中的 `mode` 同步为最新模式并把 `status` 重置为 `running`（清空 `stop_reason` / `error_code` / `completed_at`），终态写入时同样覆盖 `mode` / `model_profile_id` / `protocol` / `thinking_mode`。

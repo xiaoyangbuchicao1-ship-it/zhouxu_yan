@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from backend.skills.registry import SkillNotFound, default_skill_registry
@@ -52,12 +53,20 @@ def delivery_tool_gaps(
     ] + [tool for tool in preflight if tool not in called]
 
 
-def missing_paper_artifacts(active_skills: list[dict], artifacts: list[dict]) -> list[str]:
-    """论文技能收官时必须核验工作区确实产出非空 PDF 与 Word 文档。"""
+def missing_paper_artifacts(active_skills: list[dict], artifacts: list[dict], *, request_text: str = "") -> list[str]:
+    """论文技能或明确要求生成/编译 PDF/Word 时，必须核验工作区确实产出非空对应文档。"""
     using_paper_skill = any(
         item.get("skill_id") == "csl-law-paper-generator" for item in active_skills
     )
-    if not using_paper_skill:
+    need_pdf = using_paper_skill
+    need_docx = using_paper_skill
+    if not using_paper_skill and request_text:
+        low = request_text.lower()
+        if re.search(r"(?:生成|编译|导出|输出|制作|撰写)[^\n]{0,40}\bpdf\b", low):
+            need_pdf = True
+        if re.search(r"(?:生成|编译|导出|输出|制作|撰写)[^\n]{0,40}\b(?:word|docx|docm)\b", low):
+            need_docx = True
+    if not (need_pdf or need_docx):
         return []
     valid_exts = {
         Path(str(a.get("name") or "")).suffix.lower()
@@ -65,8 +74,8 @@ def missing_paper_artifacts(active_skills: list[dict], artifacts: list[dict]) ->
         if isinstance(a, dict) and int(a.get("size_bytes") or 0) > 0
     }
     missing: list[str] = []
-    if ".pdf" not in valid_exts:
+    if need_pdf and ".pdf" not in valid_exts:
         missing.append(".pdf")
-    if ".docx" not in valid_exts and ".docm" not in valid_exts:
+    if need_docx and ".docx" not in valid_exts and ".docm" not in valid_exts:
         missing.append(".docx")
     return missing

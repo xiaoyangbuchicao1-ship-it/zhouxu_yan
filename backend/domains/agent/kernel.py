@@ -266,7 +266,7 @@ class Harness:
             # 单一真相源锁定系统提示词（同 Run 跨轮不变，确保 Prompt Cache 100% 稳定）
             system_prompt = build_system_prompt(
                 self.settings, mode=value.mode, tools=available_tools,
-                active_skills=active_skills, has_staged_inputs=bool(staged_inputs),
+                active_skills=active_skills, has_staged_inputs=bool(staged_inputs), protocol=tracker.protocol,
             )
 
             # 初始化 Append-Only 消息账本
@@ -330,7 +330,7 @@ class Harness:
                 # 第一道防线：work 模式论文检索主动收口
                 if not convergence_triggered and should_converge_to_writing(
                     mode=value.mode, round_index=round_index, max_rounds=active_max_rounds,
-                    active_skills=active_skills, tool_counts=tool_counts, context_tokens=effective_tokens,
+                    active_skills=active_skills, tool_counts=tool_counts, context_tokens=effective_tokens, protocol=tracker.protocol,
                 ):
                     exhausted_tools.update(EXTERNAL_RESEARCH_TOOLS & {t.name for t in available_tools})
                     convergence_triggered = True
@@ -476,7 +476,7 @@ class Harness:
                     if not (proposal.answer or "").strip():
                         raise Halt("failed", self.settings.error("invalid_completion"))
                     gaps = delivery_tool_gaps(selected_skill_id, active_skills, retained_results, available_tools={t.name for t in available_tools if t.name not in exhausted_tools}) if value.mode == "work" else []
-                    missing_files = missing_paper_artifacts(active_skills, current_artifacts(True)) if value.mode == "work" and not gaps else []
+                    missing_files = missing_paper_artifacts(active_skills, current_artifacts(True), request_text=value.text) if value.mode == "work" and not gaps else []
                     if gaps or missing_files:
                         if gate_retries >= max(self.settings.runtime.max_retries, 2):
                             raise Halt("failed", self.settings.error("deliverable_missing", retryable=True))

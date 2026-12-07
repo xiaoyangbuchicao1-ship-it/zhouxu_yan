@@ -236,6 +236,8 @@ class TelemetryStore:
                     "wall_ms, avg_round_ms, avg_ttft_ms, delivery_check_json, created_at, completed_at"
                     ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(run_id) DO UPDATE SET "
+                    "mode=excluded.mode, model_profile_id=excluded.model_profile_id, "
+                    "protocol=excluded.protocol, thinking_mode=excluded.thinking_mode, "
                     "status=excluded.status, stop_reason=excluded.stop_reason, error_code=excluded.error_code, "
                     "rounds=excluded.rounds, model_call_count=excluded.model_call_count, "
                     "retry_count=excluded.retry_count, compaction_count=excluded.compaction_count, "
@@ -279,6 +281,28 @@ class TelemetryStore:
                 )
         except sqlite3.Error as exc:
             logger.warning("Failed to record run_telemetry_summary run=%s: %s", run_id, exc)
+
+    def mark_run_running(
+        self,
+        *,
+        run_id: str,
+        mode: str | None = None,
+        model_profile_id: str | None = None,
+        protocol: str | None = None,
+        thinking_mode: str | None = None,
+    ) -> None:
+        try:
+            with self._lock, self._connection() as db:
+                db.execute(
+                    "UPDATE run_telemetry_summary SET "
+                    "mode=COALESCE(?, mode), model_profile_id=COALESCE(?, model_profile_id), "
+                    "protocol=COALESCE(?, protocol), thinking_mode=COALESCE(?, thinking_mode), "
+                    "status='running', stop_reason=NULL, error_code=NULL, completed_at=NULL "
+                    "WHERE run_id=?",
+                    (mode, model_profile_id, protocol, thinking_mode, run_id),
+                )
+        except sqlite3.Error as exc:
+            logger.warning("Failed to mark run_telemetry_summary running run=%s: %s", run_id, exc)
 
     def fetch_run_trace(self, run_id: str) -> dict[str, Any]:
         with closing(self._ro()) as db:

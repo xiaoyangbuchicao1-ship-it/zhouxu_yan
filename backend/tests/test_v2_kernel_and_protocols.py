@@ -209,6 +209,7 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
         m_gpt = OpenAIResponsesModel(s_gpt, SecretStr("sk-t"), MemoryEventSink())
         p_gpt = m_gpt._payload(req)
         self.assertTrue(p_gpt.get("prompt_cache_key", "").startswith("zx:"))
+        self.assertIs(p_gpt.get("parallel_tool_calls"), True)
         tool_names_gpt = [t["name"] for t in p_gpt.get("tools", [])]
         self.assertNotIn("deliver_response", tool_names_gpt)
 
@@ -350,3 +351,91 @@ class V2KernelAndProtocolsTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 telemetry.configure(None)
                 store.close()
+
+    def test_06_gpt_work_prompt_guidance_and_resume_mode_sync(self) -> None:
+        from backend.domains.agent.prompt_policy import build_system_prompt
+
+        settings = load_settings().model_copy(deep=True)
+        gpt_prompt = build_system_prompt(settings, mode="work", tools=[], protocol="openai_responses")
+        claude_prompt = build_system_prompt(settings, mode="work", tools=[], protocol="anthropic_messages")
+        ds_prompt = build_system_prompt(settings, mode="work", tools=[], protocol="deepseek_chat_completions")
+        self.assertIn("bash/python", gpt_prompt)
+        self.assertNotIn("bash/python", claude_prompt)
+        self.assertNotIn("bash/python", ds_prompt)
+
+        with tempfile.TemporaryDirectory(prefix="zx-v2-sync-") as tmp:
+            store = SQLiteRunStore(Path(tmp) / "runs.sqlite3")
+            try:
+                store.record_run_summary(
+                    run_id="run_upgrade_1",
+                    conversation_id="conv_u1",
+                    account_id="acc_1",
+                    mode="chat",
+                    model_profile_id="relay:gpt-6-astra",
+                    protocol="openai_responses",
+                    thinking_mode="high",
+                    status="waiting_user",
+                    stop_reason="missing_input",
+                    error_code="missing_input",
+                    rounds=1,
+                )
+                store.mark_run_running(
+                    run_id="run_upgrade_1",
+                    mode="work",
+                    model_profile_id="relay:gpt-6-astra",
+                    protocol="openai_responses",
+                    thinking_mode="high",
+                )
+                mid = store.telemetry.fetch_run_trace("run_upgrade_1")["summary"]
+                self.assertEqual(mid["status"], "running")
+                self.assertEqual(mid["mode"], "work")
+                self.assertIsNone(mid["stop_reason"])
+
+                store.record_run_summary(
+                    run_id="run_upgrade_1",
+                    conversation_id="conv_u1",
+                    account_id="acc_1",
+                    mode="work",
+                    model_profile_id="relay:gpt-6-astra",
+                    protocol="openai_responses",
+                    thinking_mode="high",
+                    status="succeeded",
+                    stop_reason="succeeded",
+                    rounds=12,
+                )
+                end = store.telemetry.fetch_run_trace("run_upgrade_1")["summary"]
+                self.assertEqual(end["status"], "succeeded")
+                self.assertEqual(end["mode"], "work")
+            finally:
+                store.close()
+
+    def test_07_staged_inputs_fields_and_explicit_pdf_word_delivery_gate(self) -> None:
+        from backend.domains.agent.ledger import format_user_turn_message
+        from backend.domains.agent.policies.delivery_gate import missing_paper_artifacts
+
+        msg, _ = format_user_turn_message(
+            text="请撰写并编译生成 PDF 与 Word 文档",
+            staged_inputs=[
+                {
+                    "material_id": "m1",
+                    "filename": "俄乌冲突.docx",
+                    "inputs_files": ["inputs/01_workspace.docx", "inputs/01_workspace.md"],
+                    "chars": 47646,
+                }
+            ],
+            run_id="r_stage",
+        )
+        text = str(msg.content)
+        self.assertIn("inputs/01_workspace.md", text)
+        self.assertIn("inputs/01_workspace.docx", text)
+        self.assertIn("俄乌冲突.docx", text)
+        self.assertNotIn('"markdown_path": null', text)
+
+        self.assertEqual(
+            missing_paper_artifacts([], [], request_text="请检索法规与文献依据，撰稿并编译生成 PDF 与 Word 文档"),
+            [".pdf", ".docx"],
+        )
+        self.assertEqual(
+            missing_paper_artifacts([], [], request_text="请帮我总结这份 PDF 材料的核心要点"),
+            [],
+        )

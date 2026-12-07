@@ -251,6 +251,9 @@ class SQLiteRunStore:
     def record_run_summary(self, **kwargs) -> None:
         self.telemetry.record_run_summary(**kwargs)
 
+    def mark_run_running(self, **kwargs) -> None:
+        self.telemetry.mark_run_running(**kwargs)
+
     def tool_summary(self, *, days: int = 7) -> dict[str, dict]:
         since = time.time() - days * 86400
         with closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True, timeout=30)) as db:

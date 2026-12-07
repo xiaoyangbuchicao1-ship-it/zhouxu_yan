@@ -43,6 +43,13 @@ class RunTelemetryTracker:
         self.ttft_samples: list[float] = []
         self.round_durations_ms: list[int] = []
         self.summary_recorded = False
+        telemetry.mark_run_running(
+            run_id=self.run_id,
+            mode=self.mode,
+            model_profile_id=self.model_profile_id,
+            protocol=self.protocol,
+            thinking_mode=self.thinking_mode,
+        )
 
     def record_model_success(
         self,

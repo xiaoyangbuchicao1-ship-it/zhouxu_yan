@@ -222,6 +222,48 @@ class WorkConvergenceAndCompactionTests(unittest.IsolatedAsyncioTestCase):
                 tool_counts={"write": 2, "paper_compile": 1},
             )
         )
+        # openai_responses serial-tool protocol allows deeper research before convergence, leaving other protocols untouched
+        self.assertFalse(
+            should_converge(
+                mode="work",
+                round_index=14,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"dynamic_rag_search": 7},
+                protocol="openai_responses",
+            )
+        )
+        self.assertTrue(
+            should_converge(
+                mode="work",
+                round_index=18,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={"dynamic_rag_search": 10, "search_cases": 4},
+                protocol="openai_responses",
+            )
+        )
+        self.assertTrue(
+            should_converge(
+                mode="work",
+                round_index=24,
+                max_rounds=80,
+                active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                tool_counts={},
+                protocol="openai_responses",
+            )
+        )
+        for other_proto in (None, "anthropic_messages", "deepseek_chat_completions"):
+            self.assertTrue(
+                should_converge(
+                    mode="work",
+                    round_index=14,
+                    max_rounds=80,
+                    active_skills=[{"skill_id": "csl-law-paper-generator"}],
+                    tool_counts={},
+                    protocol=other_proto,
+                )
+            )
 
 
 if __name__ == "__main__":

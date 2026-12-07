@@ -97,6 +97,7 @@ def build_responses_payload(model, request: ModuleRequest[ReasoningInput]) -> di
     tools = build_tools(model, request.input)
     if tools:
         packet["tools"] = [{"type": "function", **item["function"]} for item in tools]
+        packet["parallel_tool_calls"] = True
     ctx = request.context if isinstance(request.context, dict) else {}
     cache_scope = ctx.get("conversation_id") or request.run_id
     if cache_scope:
